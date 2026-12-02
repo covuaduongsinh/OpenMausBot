@@ -1,7 +1,7 @@
 # Kế hoạch đồng bộ upstream lên v0.1.192
 
 - **Ngày lập:** 02/12/2026
-- **Trạng thái:** Đang triển khai
+- **Trạng thái:** Hoàn tất
 - **Upstream:** `https://github.com/milind-soni/OpenMausBot.git` (`upstream/main` = `c08ab31bb`, v0.1.192)
 - **Fork:** `https://github.com/covuaduongsinh/OpenMausBot.git` (`origin/main` = `81ae9a67e`, v0.1.187)
 
@@ -42,4 +42,13 @@ khi chủ dự án yêu cầu.
 
 ## 5. Kết quả
 
-_(cập nhật sau khi triển khai)_
+- Merge commit `b944056c3` "Merge upstream v0.1.192 into fork"; `package.json` lên `0.1.192`.
+- Xung đột duy nhất ở `server/index.ts` (dòng 958–964): upstream thêm `departmentSource` / `configureDepartmentAccess`
+  ngay sau `teamFilesHost`; fork đổi `team: CLOUD_TEAM` thành `team: TEAM_FILES_TEAM`. Giải bằng cách lấy bản
+  upstream rồi áp lại `TEAM_FILES_TEAM`.
+- Đối chiếu `git diff upstream/main HEAD -- server/index.ts`: chỉ còn phần của fork (`SELF_HOSTED_TEAM`,
+  `TEAM_FILES_TEAM`, route team-files cho `loopback`/`session`, `selfHosted: true`, `team` trong pairing preview).
+- `pnpm install --frozen-lockfile`: thành công (3 phút, +5 −4 gói).
+- `tsc -p tsconfig.server.json` và `tsc -b`: không lỗi.
+- Vitest 4 file của fork: 266 pass, 2 skip (test upstream bỏ qua trên Windows).
+- Đã push `main` và tags lên `origin`.
