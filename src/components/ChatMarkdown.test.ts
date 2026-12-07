@@ -73,6 +73,36 @@ describe("soft line breaks", () => {
   });
 });
 
+describe("ordered list start", () => {
+  const starts = (html: string) => (html.match(/<ol\b[^>]*>/g) ?? []).map((tag) => /start="(-?\d+)"/.exec(tag)?.[1] ?? "1");
+
+  it("keeps each list's start when a paragraph separates the items", () => {
+    const html = renderToStaticMarkup(createElement(ChatMarkdown, {
+      text: [
+        "1. First principle",
+        "",
+        "Explanation for the first principle.",
+        "",
+        "2. Second principle",
+        "",
+        "Explanation for the second principle.",
+        "",
+        "3. Third principle",
+      ].join("\n"),
+    }));
+    expect(html).toMatch(/<ol\b[^>]*\bstart="2"/);
+    expect(html).toMatch(/<ol\b[^>]*\bstart="3"/);
+    expect(starts(html)).toEqual(["1", "2", "3"]);
+    expect(html).toContain("Explanation for the first principle.");
+    expect(html).toContain("Explanation for the second principle.");
+  });
+
+  it("keeps the start of one list that begins above 1", () => {
+    const html = renderToStaticMarkup(createElement(ChatMarkdown, { text: "7. seven\n8. eight\n9. nine" }));
+    expect(starts(html)).toEqual(["7"]);
+  });
+});
+
 describe("spoilers", () => {
   it("hides only double-tilde spans, not text between ranges written with a single tilde", () => {
     const ranges = renderToStaticMarkup(createElement(ChatMarkdown, { text: "Episodes 77~82 first, then 77~80." }));
@@ -1543,6 +1573,17 @@ describe("bidi: message content carries its own direction", () => {
       lang: "ts",
     }));
     expect(fenced).toContain('<div dir="ltr"');
+  });
+
+  it("starts a single long line wrapped, but not a short line or several lines", () => {
+    const fence = (code: string, lang: string) => renderToStaticMarkup(createElement(ChatMarkdown, { text: `\`\`\`${lang}\n${code}\n\`\`\`` }));
+    const long = fence(`echo ${"a".repeat(40)} > ~/example/some-long-file-name.sha && cat ~/example/file`, "sh");
+    expect(long).toContain('aria-pressed="true"');
+    expect(long).toContain("whitespace-pre-wrap");
+    const short = fence("pnpm test", "sh");
+    expect(short).toContain('aria-pressed="false"');
+    const several = fence(`${"x".repeat(100)}\ny`, "ts");
+    expect(several).toContain('aria-pressed="false"');
   });
 
   it("lets an inline span break, so a long path cannot leave the bubble", () => {
