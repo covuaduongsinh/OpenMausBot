@@ -18,12 +18,22 @@ import {
   HIGHLIGHT_MAX_CHARS,
   samePeers,
   chatUrlTransform,
+  diagramIsSaveable,
   localFilePath,
   normalizeMathDelimiters,
   textDirection,
   ensureChatKatex,
   messageNeedsKatex,
 } from "./ChatMarkdown";
+
+describe("diagram save eligibility", () => {
+  it("saves only the SVG that was rendered from the source on screen", () => {
+    expect(diagramIsSaveable("<svg/>", "graph TD", "graph TD")).toBe(true);
+    expect(diagramIsSaveable("<svg/>", "graph TD", "graph LR")).toBe(false);
+    expect(diagramIsSaveable(null, "graph TD", "graph TD")).toBe(false);
+    expect(diagramIsSaveable("<svg/>", null, "graph TD")).toBe(false);
+  });
+});
 import { getSnippetFileName, parseFenceInfo } from "@/lib/code-block";
 import { markdownImageName, markdownImageOpenUrl } from "@/lib/markdown-image";
 import { BotEditorStore, initialState, StoreProvider } from "@/state/store";
@@ -230,6 +240,37 @@ describe("math rendering", () => {
     expect(html).toContain("\\(a\\)");
     expect(html).toContain("\\[b\\]");
     expect(html).toContain("$$c$$");
+  });
+
+  it("renders display math with absolute value fences without false table breaking", () => {
+    const text = "$$\n|x| + |y|\n$$";
+    const html = renderToStaticMarkup(createElement(ChatMarkdown, { text }));
+    expect(html).toContain("katex-display");
+    expect(html).not.toContain("katex-error");
+  });
+
+  it("renders escaped percent signs in inline math without stripping as comments", () => {
+    const text = "\\(50\\% + x\\)";
+    const html = renderToStaticMarkup(createElement(ChatMarkdown, { text }));
+    expect(html).toContain("katex");
+    expect(html).not.toContain("katex-error");
+  });
+
+  it("preserves list indentation for display math delimiter fences", () => {
+    const bracketText = "- Step 1:\n  \\[\n  x = 1\n  \\]\n- Step 2";
+    const bracketNorm = normalizeMathDelimiters(bracketText);
+    expect(bracketNorm).toBe("- Step 1:\n  $$\n  x = 1\n  $$\n- Step 2");
+    const bracketHtml = renderToStaticMarkup(createElement(ChatMarkdown, { text: bracketText }));
+    expect(bracketHtml).toContain("katex-display");
+    expect(bracketHtml).not.toContain("katex-error");
+    expect(bracketHtml).toContain("<ul");
+
+    const dollarText = "- Step 1:\n  $$x = 1$$\n- Step 2";
+    const dollarNorm = normalizeMathDelimiters(dollarText);
+    expect(dollarNorm).toBe("- Step 1:\n  $$\n  x = 1\n  $$\n- Step 2");
+    const dollarHtml = renderToStaticMarkup(createElement(ChatMarkdown, { text: dollarText }));
+    expect(dollarHtml).toContain("katex-display");
+    expect(dollarHtml).not.toContain("katex-error");
   });
 
   it("protects fenced code when the closer has different indentation or is longer", () => {
@@ -1646,6 +1687,13 @@ describe("mermaid diagrams", () => {
       text: "```Mermaid\nflowchart LR\n  Ship-->Sea\n```",
     }));
     expect(html).toContain('title="Mermaid diagram"');
+  });
+
+  it("offers the diagram as a file the person can save", () => {
+    const html = renderToStaticMarkup(createElement(ChatMarkdown, {
+      text: "```mermaid\nflowchart LR\n  Ship-->Sea\n```",
+    }));
+    expect(html).toContain("Save as file");
   });
 
   it("keeps ordinary fenced code on the highlighter path", () => {

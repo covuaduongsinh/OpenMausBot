@@ -18,6 +18,7 @@ import { ProviderAuthSessions } from "../provider-auth-sessions.ts";
 import { requiredScope, resolveRequestAuth, serviceAllowed, type RequestAuth } from "../request-auth.ts";
 import { SessionRegistry } from "../sessions.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
+import { appUpdateLock } from "../cli-updates.ts";
 import { createInstanceRoutes, type InstanceRouteDeps } from "./instances.ts";
 import { dispatchRoutes } from "./table.ts";
 
@@ -822,5 +823,50 @@ describe("an install's progress", () => {
     expect(antigravity.status).toBe(200);
     expect(antigravity.headers.get("cache-control")).toBe("no-store");
     expect(await antigravity.json()).toEqual({ installing: false });
+  });
+});
+
+describe("Claude's own Update button", () => {
+  it("never runs while an AI app update runs or waits its turn", async () => {
+    const { registry } = await serve();
+    let release!: () => void;
+    const held = appUpdateLock.run(() => new Promise<void>((done) => { release = done; }));
+    const { base } = await serve({ registry: Object.assign(Object.create(registry), { cliTarget: () => ({ driverKind: "claudeAgent", cli: "claude" }) }) });
+    try {
+      const response = await fetch(`${base}/api/instances/a/claude-update`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: "Another AI app is updating. Try again when it finishes." });
+    } finally {
+      release();
+      await held;
+    }
+  });
+});
+
+
+describe("a CLI path the bots' sandbox cannot see", () => {
+  const mountRoots = ["tools/npm", "tools/antigravity-acp", "tools/standalone"];
+  const hidden = join(DATA_DIR, "tools", "grok", "grok");
+
+  it("refuses Set CLI for a data-folder path outside the mounted tool folders, and accepts what the box can see", async () => {
+    const persisted: unknown[] = [];
+    const { base, call } = await serve({
+      cliBoxMountRoots: (cli: string) => cli === hidden ? mountRoots : null,
+      persistProviderInstance: async (_id: string, instances: unknown) => { persisted.push(structuredClone(instances)); },
+    });
+    const refused = await fetch(`${base}/api/instances/a`, {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ cli: hidden }),
+    });
+    expect(refused.status).toBe(400);
+    const body = await refused.json() as { error: string; errorKey?: string; errorParams?: Record<string, unknown> };
+    expect(body.errorKey).toBe("serverError.instance.cliOutsideBoxMounts");
+    expect(body.errorParams).toEqual({ cli: hidden, roots: mountRoots.join(", ") });
+    expect(body.error).toContain("tools/npm, tools/antigravity-acp, tools/standalone");
+    expect(persisted).toHaveLength(0);
+
+    await call("PATCH", "/api/instances/a", { cli: join(DATA_DIR, "tools", "standalone", "grok", "grok") });
+    expect(persisted.at(-1)).toMatchObject({ a: { driver: "fake", config: { cli: join(DATA_DIR, "tools", "standalone", "grok", "grok") } } });
+    await call("PATCH", "/api/instances/a", { cli: "" });
+    expect(persisted.at(-1)).toMatchObject({ a: { driver: "fake" } });
   });
 });
