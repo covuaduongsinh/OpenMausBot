@@ -469,8 +469,13 @@ export interface FrameContext {
  * server alias: a member learns the default VPS alias only as configured-or-not, and a bot's own alias the same way.
  * On a Team Cloud an admin gets the bot whole but, like a member, only the conversations they may read. */
 export function memberBot<T extends object>(bot: T, visible: VisibleSet): T {
-  if (visible.everything) return visible.member ? withoutServerAlias(bot) : bot;
-  const shown = visible.filtersThreads ? withLevel(shownConversations(bot, visible), visible) : bot;
+  if (visible.everything) {
+    const clean = visible.member ? withoutServerAlias(bot) : bot;
+    return visible.member && (clean as { yourAccess?: unknown }).yourAccess !== undefined ? withLevel(clean, visible) : clean;
+  }
+  const shown = visible.filtersThreads
+    ? withLevel(shownConversations(bot, visible), visible)
+    : (visible.member && (bot as { yourAccess?: unknown }).yourAccess !== undefined ? withLevel(bot, visible) : bot);
   if (!visible.member) return shown;
   const { visibility: _visibility, vpsAlias: _vpsAlias, ...rest } = shown as T & { visibility?: unknown; vpsAlias?: unknown };
   return rest as T;

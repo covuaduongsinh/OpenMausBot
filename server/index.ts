@@ -555,6 +555,7 @@ import {
   type AdminActor,
 } from "./admin-activity.ts";
 import {
+  accessOf,
   frameForMember,
   memberBody, memberBot, memberFramePayload,
   noteSeen,
@@ -2877,6 +2878,7 @@ const wireBot = (bot: BotRecord, onlyThreadId?: string): WireBot => {
   const awaiting = threadsAwaitingTeammates(), main = botMainThread(bot.id);
   return { ...visible, waitingForTeammates: awaiting.has(bot.threadId) && !threadBusy(bot.id, bot.threadId),
     mainThreadId: main,
+    ...(SELF_HOSTED_TEAM && !CLOUD_TEAM ? { access: accessOf(bot), yourAccess: "edit" as const } : {}),
     avatarUrl: visible.avatarUrl ?? null, ...(tasks ? { tasks: withMainThreadTitle(tasks.filter((task) => (onlyThreadId === undefined || task.threadId === onlyThreadId) && !preparedThreads.hidden(task.threadId)).map((task) => wireTask(task, bot.modelSelection, awaiting)), main) } : {}) };
 };
 

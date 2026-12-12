@@ -8,6 +8,7 @@ import { createTeamFilesHost } from "./team-files-host.ts";
 import { createTeamFilesRoutes } from "../routes/team-files.ts";
 import { createTeamOwners } from "./team-owners.ts";
 import { createTeamOwnerRoutes } from "../routes/team-owners.ts";
+import { VisibleSet, memberBot } from "../bot-visibility.ts";
 import type { RouteContext } from "../routes/table.ts";
 
 const dirs: string[] = [];
@@ -133,5 +134,13 @@ describe("Self-hosted team files route handling", () => {
         { email: "teacher@dsc.edu.vn", role: "member", you: true },
       ],
     });
+  });
+
+  it("narrows self-hosted team bot access for members while keeping edit access for admins", () => {
+    const bot = { id: "b-1", threadId: "t-1", visibility: "everyone", access: { everyone: "chat", people: { "admin@dsc.edu.vn": "edit" } }, yourAccess: "edit" as const };
+    const memberSet = new VisibleSet([bot], [], { kind: "member", email: "teacher@dsc.edu.vn" });
+    const narrowed = memberBot(bot, memberSet) as Record<string, unknown>;
+    expect(narrowed.yourAccess).toBe("chat");
+    expect(narrowed.access).toBeUndefined();
   });
 });
