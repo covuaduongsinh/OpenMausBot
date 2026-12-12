@@ -1,7 +1,7 @@
 # Kế hoạch rà soát mở full tính năng & kích hoạt Team People / Bot Access cho self-hosted
 
 - **Ngày lập:** 12/12/2026
-- **Trạng thái:** Hoàn tất code & test, đang deploy VPS
+- **Trạng thái:** Hoàn tất (Code, Test & Deploy VPS)
 - **Mục tiêu:**
   1. Khắc phục lỗi `Couldn't load people` ở sidebar và mục **Quyền truy cập bot** (`AccessOverview`) bị trống trong **Settings → Mọi người** trên bản self-hosted `mausbot.dsc.edu.vn`.
   2. Rà soát và bật đầy đủ các feature flags mới nhất của `v0.1.204` trong `server/config.ts` khi chạy chế độ full features / `OMB_TEAM_NAME`.
@@ -60,3 +60,7 @@ Các cờ mới của upstream (`v0.1.181` → `v0.1.204`) chưa có trong block
 - `server/host/team-owners.ts`, `server/routes/team-owners.ts`, `server/index.ts`: đã nối `TEAM_FILES_TEAM` (`CLOUD_TEAM ?? SELF_HOSTED_TEAM`) cho `createTeamOwners`, `createTeamOwnerRoutes` (`/api/team/people`), `createBotAccessRoutes`, `createAccessRequests`, `departmentSource`, `createBotCreateRoutes` và `share` (Team Templates), đồng bộ thành viên từ `cfg.signIn` và `sessions`.
 - Typecheck `tsc -p tsconfig.server.json --noEmit` và `tsc -b --noEmit`: 0 lỗi.
 - Vitest 5 file test (`server/config.test.ts`, `server/enterprise.test.ts`, `server/host/self-hosted-team-files.test.ts`, `server/routes/team-owners.test.ts`, `src/state/team-chats.test.ts`): **288 passed | 2 skipped (290)**.
+- **Deploy VPS (`217.15.160.118`):** Đã build lại `dist-server/`, `dist/` và image `openmausbot:duongsinh`, recreate container `compose-compress-online-card-zt8to4-omb-1`.
+- **Xác minh thực tế trên VPS:**
+  - `GET /api/team/people` trả về `HTTP 200` với `{"people":[{"email":"ductuonghn@gmail.com","name":"Ductuonghn","role":"member"}]}` (hết lỗi `Couldn't load people`, mở bảng **Quyền truy cập bot**).
+  - `https://mausbot.dsc.edu.vn/api/health` trả về `{"app":"openmausbot"}`.
