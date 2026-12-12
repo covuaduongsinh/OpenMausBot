@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { createTeamFilesHost } from "./team-files-host.ts";
 import { createTeamFilesRoutes } from "../routes/team-files.ts";
+import { createTeamOwners } from "./team-owners.ts";
+import { createTeamOwnerRoutes } from "../routes/team-owners.ts";
 import type { RouteContext } from "../routes/table.ts";
 
 const dirs: string[] = [];
@@ -80,5 +82,56 @@ describe("Self-hosted team files route handling", () => {
     await handler(uploadCtx);
     expect(jsonCode).toBe(201);
     expect(existsSync(join(dataDir, "team-files", "welcome.txt"))).toBe(true);
+  });
+
+  it("lists self-hosted team people from allowlist and sessions on /api/team/people", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-sh-team-people-"));
+    dirs.push(dataDir);
+    const issued: Array<(session: never) => void> = [];
+    const owners = createTeamOwners({
+      team: { id: "team-main", name: "Dương Sinh Chess" },
+      selfHosted: true,
+      dataDir,
+      allowList: () => ({ admins: ["admin@dsc.edu.vn", "@dsc.edu.vn"], members: ["teacher@dsc.edu.vn"] }),
+      sessions: {
+        list: () => [{ id: "s-1", email: "teacher@dsc.edu.vn", scopes: ["client"] } as never],
+        onSessionIssued: (cb) => { issued.push(cb as never); return () => {}; },
+      },
+      store: () => ({ bots: [], bot: () => null, patchBot: () => null }),
+      audienceOf: () => "team",
+      starters: { get: () => undefined, set: () => {} },
+    });
+    expect(owners.people).not.toBeNull();
+
+    const handler = createTeamOwnerRoutes({
+      team: { id: "team-main", name: "Dương Sinh Chess" },
+      selfHosted: true,
+      people: owners.people,
+      store: { bots: [], bot: () => null, patchBot: () => null },
+      sees: () => true,
+      publicBot: (bot) => bot,
+    });
+
+    let jsonCode = 0;
+    let jsonBody: unknown = null;
+    const ctx: RouteContext = {
+      req: new PassThrough() as never,
+      res: new PassThrough() as never,
+      url: new URL("http://localhost/api/team/people"),
+      path: "/api/team/people",
+      method: "GET",
+      auth: { kind: "session", session: { id: "s-1", email: "teacher@dsc.edu.vn" }, scopes: ["client"] } as never,
+      json: ((_res: unknown, code: number, body: unknown) => { jsonCode = code; jsonBody = body; }) as never,
+      readBody: async () => null,
+    };
+
+    await handler(ctx);
+    expect(jsonCode).toBe(200);
+    expect(jsonBody).toMatchObject({
+      people: [
+        { email: "admin@dsc.edu.vn", role: "admin" },
+        { email: "teacher@dsc.edu.vn", role: "member", you: true },
+      ],
+    });
   });
 });

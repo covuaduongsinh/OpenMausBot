@@ -745,6 +745,15 @@ export function loadConfig(): AppConfig {
       acpPlanLines: true,
       agentsToolBridge: true,
       savedSteps: true,
+      continueAfterLimit: true,
+      threadTabs: true,
+      suggestedReplies: true,
+      skillBurger: true,
+      cloudComputerAutoReplace: true,
+      phonePush: true,
+      usbPhoneTakeover: true,
+      pointAndAsk: true,
+      smartSetupChoices: true,
       ...cfg.features,
     };
   }

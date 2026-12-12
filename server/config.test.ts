@@ -2819,5 +2819,14 @@ describe("a key the desktop app hands the server as an environment variable", ()
     expect(cfg.features?.showToolCalls).toBe(true);
     expect(cfg.features?.agentsToolBridge).toBe(true);
     expect(cfg.features?.sharedComputers).toBe(true);
+    expect(cfg.features?.continueAfterLimit).toBe(true);
+    expect(cfg.features?.threadTabs).toBe(true);
+    expect(cfg.features?.suggestedReplies).toBe(true);
+    expect(cfg.features?.skillBurger).toBe(true);
+    expect(cfg.features?.cloudComputerAutoReplace).toBe(true);
+    expect(cfg.features?.phonePush).toBe(true);
+    expect(cfg.features?.usbPhoneTakeover).toBe(true);
+    expect(cfg.features?.pointAndAsk).toBe(true);
+    expect(cfg.features?.smartSetupChoices).toBe(true);
   });
 });

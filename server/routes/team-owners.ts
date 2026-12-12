@@ -32,6 +32,7 @@ const bulkBody = z.object({ botIds: z.array(z.string().min(1).max(128)).min(1).m
 
 export interface TeamOwnerRouteDeps {
   team: CloudTeam | null;
+  selfHosted?: boolean;
   people: TeamPeople | null;
   store: Pick<Store, "bots" | "bot" | "patchBot">;
   /** The name and picture of the member's team profile. */
@@ -46,8 +47,10 @@ export interface TeamOwnerRouteDeps {
 }
 
 /** The address a session speaks for: a team member's, or none (a loopback service, a session the Admin never signed). */
-function sessionEmail(auth: RequestAuth): string | null {
-  return auth.kind === "session" && auth.session.membershipAuthority === "team" && auth.session.email ? ownerEmail(auth.session.email) : null;
+function sessionEmail(auth: RequestAuth, selfHosted: boolean): string | null {
+  return auth.kind === "session" && (auth.session.membershipAuthority === "team" || selfHosted) && auth.session.email
+    ? ownerEmail(auth.session.email)
+    : null;
 }
 
 function storedPicture(avatarUrl: string | undefined): string | null {
@@ -80,7 +83,7 @@ export function createTeamOwnerRoutes(deps: TeamOwnerRouteDeps): RouteHandler {
     const { team, people } = deps;
     if (!team || !people) return picture ? json(res, 404, { error: "not found" }) : json(res, 400, userError("serverError.owner.teamOnly"));
     const admin = auth.scopes.includes("admin");
-    const me = sessionEmail(auth);
+    const me = sessionEmail(auth, Boolean(deps.selfHosted));
     const members = () => {
       const known = people.list();
       return me && !known.some((person) => person.email === me) && auth.kind === "session" && auth.session.teamRole

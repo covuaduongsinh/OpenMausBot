@@ -4,10 +4,10 @@ import { botOwner } from "../../shared/bot-owner.ts";
 import { createAskRouting, type AskViewer } from "../ask-routing.ts";
 import type { Audience } from "../audience.ts";
 import { setCreatedBy } from "../bot-owners.ts";
-import type { CloudTeam } from "../cloud-team.ts";
+import type { CloudTeam, TeamRole } from "../cloud-team.ts";
 import { personKey } from "../person-key.ts";
 import type { RequestAuth } from "../request-auth.ts";
-import type { SessionRegistry } from "../sessions.ts";
+import type { SessionRecord, SessionRegistry } from "../sessions.ts";
 import type { BotRecord, Store } from "../store.ts";
 import { createTeamPeople } from "../team-people.ts";
 
@@ -15,22 +15,54 @@ export type { AskViewer } from "../ask-routing.ts";
 
 export interface TeamOwnersDeps {
   team: CloudTeam | null;
+  selfHosted?: boolean;
   dataDir: string;
   sessions: Pick<SessionRegistry, "list" | "onSessionIssued">;
+  allowList?: () => { admins: readonly string[]; members: readonly string[] };
   store(): Pick<Store, "bots" | "bot" | "patchBot">;
   audienceOf(threadId: string): Audience;
   starters: { get(threadId: string): string | undefined; set(threadId: string, person: string): void };
 }
 
 const keyOf = (email: string) => personKey({ id: "", email });
+const isEmailEntry = (entry: string) => {
+  const trimmed = entry.trim().toLowerCase();
+  return trimmed.length >= 3 && !trimmed.startsWith("@") && trimmed.includes("@");
+};
 
 export function createTeamOwners(deps: TeamOwnersDeps) {
   const team = deps.team;
+  const selfHosted = Boolean(deps.selfHosted);
   const people = team ? createTeamPeople(deps.dataDir) : null;
+  const roleOfSession = (session: Pick<SessionRecord, "teamRole" | "scopes" | "membershipAuthority">): TeamRole | null => {
+    if (session.teamRole) return session.teamRole;
+    if (selfHosted) return session.scopes.includes("admin") ? "admin" : "member";
+    return null;
+  };
+  const syncAllowList = (lists: { admins: readonly string[]; members: readonly string[] }) => {
+    if (!people || !selfHosted) return;
+    const admins = new Set(lists.admins.filter(isEmailEntry).map((entry) => entry.trim().toLowerCase()));
+    const members = new Set(lists.members.filter(isEmailEntry).map((entry) => entry.trim().toLowerCase()));
+    for (const email of admins) people.seen(email, "admin");
+    for (const email of members) if (!admins.has(email)) people.seen(email, "member");
+    const activeSessions = new Set(
+      deps.sessions.list().map((session) => session.email?.trim().toLowerCase()).filter((email): email is string => Boolean(email)),
+    );
+    for (const person of people.list()) {
+      if (!admins.has(person.email) && !members.has(person.email) && !activeSessions.has(person.email)) {
+        people.left(person.email);
+      }
+    }
+  };
   if (people) {
-    for (const session of deps.sessions.list()) if (session.email && session.teamRole) people.seen(session.email, session.teamRole);
+    if (selfHosted && deps.allowList) syncAllowList(deps.allowList());
+    for (const session of deps.sessions.list()) {
+      const role = session.email ? roleOfSession(session) : null;
+      if (session.email && role) people.seen(session.email, role);
+    }
     deps.sessions.onSessionIssued((session) => {
-      if (session.membershipAuthority === "team" && session.email && session.teamRole) people.seen(session.email, session.teamRole);
+      const role = session.email && (session.membershipAuthority === "team" || selfHosted) ? roleOfSession(session) : null;
+      if (session.email && role) people.seen(session.email, role);
     });
   }
   const routing = createAskRouting({ team: Boolean(team), audienceOf: deps.audienceOf, bot: (botId) => deps.store().bot(botId) ?? undefined, personKeyOf: keyOf,
@@ -61,6 +93,7 @@ export function createTeamOwners(deps: TeamOwnersDeps) {
     left(email: string): void {
       people?.left(email);
     },
+    syncAllowList,
     /** Bots moved in before owners were recorded report to whoever moved them, unless they left. */
     backfill(moveIns: Record<string, { email?: string }>): void {
       for (const [botId, move] of Object.entries(moveIns)) if (move.email && !people?.gone(move.email)) setCreatedBy(deps.store(), botId, move.email);
