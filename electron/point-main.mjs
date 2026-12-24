@@ -1,4 +1,4 @@
-// Point and ask (Mac, this computer's own server, `features.pointAndAsk` in its config.json): hold ⌃⌥ and the bot's
+// Point and ask (Mac, this computer's own server or My Cloud, `features.pointAndAsk` in its config.json): hold ⌃⌥ and the bot's
 // pointer shows beside yours, and a trail follows it as it moves; let go and the capture lands as a chip in a small
 // input there, to ask about.
 import { spawn as spawnProcess } from "node:child_process";
@@ -9,8 +9,11 @@ import { createInterface } from "node:readline";
 import nativeText from "./native-text.cjs";
 import { createPointerHelper } from "./point-helper.mjs";
 import { createPointCard } from "./point-panels.mjs";
+import { createPointRecording } from "./point-recording.mjs";
 import { createPointRoute } from "./point-route.mjs";
 import { screenPick } from "./point-protocol.mjs";
+import { DEFAULT_VOICE_MODEL } from "./voice-models.mjs";
+import { createPointVoice } from "./point-voice.mjs";
 
 export const POINT_PAGE = "/point";
 /** While this computer's server is still coming up; after these the flag is read again only on a switch or home change. */
@@ -22,11 +25,11 @@ const PICTURE_MAX_BYTES = 8 * 1024 * 1024;
 const ID = /^[\w-]{1,128}$/;
 const HEX = /^#[0-9a-f]{6}$/i;
 
-/** Development only, from the environment: `capturable` leaves the overlay and the input in screenshots, `simulated`
- * takes holds from `dev-hold` commands instead of the keys (so a check never fires on the real ⌃⌥). */
+/** Development only, from the environment: `simulated` takes holds from `dev-hold` commands instead of the keys (so a
+ * check never fires on the real ⌃⌥). */
 export function pointerDevArgs(env, packaged) {
   if (packaged) return [];
-  return [...(env.OMB_POINT_CAPTURABLE === "1" ? ["--dev-capturable"] : []), ...(env.OMB_POINT_SIMULATED === "1" ? ["--dev-simulated"] : [])];
+  return env.OMB_POINT_SIMULATED === "1" ? ["--dev-simulated"] : [];
 }
 
 /** The picture the helper wrote, read once and removed: only a file directly inside `dir` is taken. */
@@ -88,14 +91,14 @@ export function pointerHelperPath({ packaged, resourcesPath, build }) {
 }
 
 /**
- * `available()`: this computer's own app, at home here. `request(route, init)`: this computer's server, as its owner.
+ * `available()`: the chosen destination is still active. `request(route, init)`: that server, as its owner.
  * `origin()`: the origin the app's own page loads from. `isTrusted()`: whether macOS lets this app use Accessibility.
  * `openAccessibility()` and `openScreenRecording()`: their panes in System Settings. `openExternal(url)`: a web link from a
  * reply, in the person's browser.
  */
-export function createPointAndAsk({ BrowserWindow, screen, request, origin, available, helperPath, isTrusted, openAccessibility, openScreenRecording = () => false, openExternal = () => {}, openLink = () => {}, spawn = spawnProcess, ownerPid = process.pid,
-  t = nativeText.englishText.t, log = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, env = process.env, packaged = true, tmpdir = os.tmpdir() }) {
-  let flag = false, known = false, accessibility = false, screenRecording = false, askedScreen = false, flagTimer = null, flagTries = 0, accessWatch = null, closed = false;
+export function createPointAndAsk({ BrowserWindow, screen, request, origin, available, cloudPage = null, helperPath, isTrusted, openAccessibility, openScreenRecording = () => false, openExternal = () => {}, openLink = () => {}, spawn = spawnProcess, ownerPid = process.pid,
+  t = nativeText.englishText.t, log = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, env = process.env, packaged = true, tmpdir = os.tmpdir(), localVoice = null, speech = null, voiceInUse = () => false, changed = () => {} }) {
+  let flag = false, known = false, runs = false, accessibility = false, screenRecording = false, askedScreen = false, flagTimer = null, flagTries = 0, accessWatch = null, closed = false;
   let look = { accent: "#1084fe", dark: false, bot: "" }, pictures = null, swept = false, captures = 0, cardWindow = null;
   /** This side's own number for each capture: the helper counts again from 1 each time it starts. */
   const numbers = new Map();
@@ -111,8 +114,10 @@ export function createPointAndAsk({ BrowserWindow, screen, request, origin, avai
     pictures = null;
   };
 
+  const active = () => !closed && available();
   const card = createPointCard({
-    BrowserWindow, screen, url: () => `${origin()}${POINT_PAGE}`, onClose: () => helper.send("clear"), capturable: devArgs.includes("--dev-capturable"), takesFocus: !devArgs.includes("--dev-simulated"), log, openExternal, setTimer, clearTimer, now,
+    cloud: cloudPage !== null, active,
+    BrowserWindow, screen, url: () => `${origin()}${POINT_PAGE}`, onClose: () => { helper.send("clear"); stopCardMic(); }, takesFocus: !devArgs.includes("--dev-simulated"), log, openExternal, setTimer, clearTimer, now,
     onWindow: id => { cardWindow = id; helper.send("exclude", { windows: [id] }); },
     onMessage: (channel, value) => {
       if (channel === "point-card:look") {
@@ -125,15 +130,44 @@ export function createPointAndAsk({ BrowserWindow, screen, request, origin, avai
       } else if (channel === "point-card:allow-screen") {
         askedScreen = true;
         helper.send("ask-screen-access");
+      } else if (channel === "point-card:voice-cancel") {
+        void localVoice?.act("cancel", DEFAULT_VOICE_MODEL);
+      } else if (channel === "point-card:dictate") {
+        const win = card.window();
+        if (win && localVoice && value === true) localVoice.start(win, {});
+        else if (win && localVoice) localVoice.finish(win);
       } else if (channel === "point-card:open-in-app") {
         if (ID.test(value?.botId ?? "") && ID.test(value?.threadId ?? "")) openLink(`openmausbot://thread/${encodeURIComponent(value.threadId)}?bot=${encodeURIComponent(value.botId)}`);
       }
     },
   });
   const route = createPointRoute({
-    BrowserWindow, origin, setTimer, clearTimer, log, cardOpen: () => card.isOpen(), onMain: () => helper.send("clear"),
-    toCard: { capture: (event, view) => card.add(event, view), picture: view => card.send("point-card:picture", view) },
+    BrowserWindow, origin, active, cloudPage, setTimer, clearTimer, log, cardOpen: () => card.isOpen(), onMain: () => helper.send("clear"),
+    toCard: { capture: (event, view, kind) => card.add(event, view, kind), picture: view => card.send("point-card:picture", view), words: view => card.send("point-card:words", view) },
   });
+  const voice = localVoice && speech
+    ? createPointVoice({ voice: localVoice, speech, voiceInUse, setTimer, clearTimer, onWords: (id, said) => route.words({ id, said }),
+      // The refused mic is said once, so it waits until the input is seen with it.
+      onError: reason => (reason === "permission" ? card.sendUntilSeen : card.send)("point-card:voice-error", { reason }),
+      onPreparing: (percent, megabytes) => card.send("point-card:voice-ready", percent === null ? { percent } : { percent, megabytes }) })
+    : null;
+  const recording = createPointRecording({
+    helper: { send: (type, fields) => helper.send(type, fields) }, speech, voice: localVoice, voiceInUse, tmpdir, ownerPid, log, setTimer, clearTimer,
+    stop: () => t("native.point.stopRecording"),
+    // Asked as a picture's Allow asks: macOS's own dialog once, then its pane; a grant starts a fresh helper.
+    noScreenAccess: () => { askedScreen = true; helper.send("ask-screen-access"); },
+    deliver: (made) => {
+      if (!active()) return;
+      const id = ++captures;
+      const at = screen.getCursorScreenPoint?.() ?? { x: 0, y: 0 };
+      route.capture({ point: at }, { ...made, id }, "recording");
+    },
+  });
+  /** The input's own mic stops with the input. */
+  function stopCardMic() {
+    const win = card.window();
+    if (win && localVoice) localVoice.stop(win);
+  }
   const helper = createPointerHelper({
     spawn, binary: helperPath, ownerPid, log, args: devArgs,
     onStart: () => {
@@ -147,8 +181,13 @@ export function createPointAndAsk({ BrowserWindow, screen, request, origin, avai
         log(`point pictures have no folder: ${error?.message ?? error}`);
       }
       card.prepare();
+      // A helper that started again forgets the hold it had: a recording for it is dropped.
+      voice?.cancelled();
+      recording.reset();
     },
     onEvent: event => {
+      if (!active()) return;
+      if (voice?.event(event) || recording.event(event)) return;
       switch (event.type) {
         case "ready":
           accessibility = event.accessibility;
@@ -170,6 +209,7 @@ export function createPointAndAsk({ BrowserWindow, screen, request, origin, avai
         case "capture": {
           const id = ++captures;
           numbers.set(event.id, id);
+          voice?.captured(event, id);
           route.capture(event, { id, pick: screenPick(event), app: event.app?.name ?? null, icon: event.icon ?? null });
           break;
         }
@@ -183,6 +223,12 @@ export function createPointAndAsk({ BrowserWindow, screen, request, origin, avai
         }
         case "escape":
           card.close();
+          break;
+        case "cancel":
+          voice?.cancelled();
+          break;
+        case "triple-tap":
+          recording.toggle();
           break;
         case "allow":
           openAccessibility();
@@ -209,9 +255,13 @@ export function createPointAndAsk({ BrowserWindow, screen, request, origin, avai
   }
 
   function apply() {
-    if (!closed && known && flag && available()) {
+    const on = !closed && known && flag && available();
+    // The app's menu offers "Point at something" only while Show and tell runs.
+    if (on !== runs) { runs = on; changed(); }
+    if (on) {
       helper.start();
     } else {
+      recording.close();
       card.close();
       helper.stop();
       route.clear();
@@ -244,20 +294,28 @@ export function createPointAndAsk({ BrowserWindow, screen, request, origin, avai
     void readFlag();
   }
 
-  // Development only: with holds simulated, each line of the file (a FIFO) at OMB_POINT_DEV_INPUT is one dev-hold.
+  // Development only: with holds simulated, each line of the file (a FIFO) at OMB_POINT_DEV_INPUT is one dev-hold,
+  // `{"record":true}` in place of a triple tap, or `{"area":{x,y,width,height}}` for a box dragged with the area keys.
   if (devArgs.includes("--dev-simulated") && env.OMB_POINT_DEV_INPUT) {
     const input = createReadStream(env.OMB_POINT_DEV_INPUT, { encoding: "utf8" });
     input.on("error", error => log(`point dev input: ${error?.message ?? error}`));
     createInterface({ input }).on("line", text => {
       try {
-        const { phase, x, y } = JSON.parse(text);
-        helper.send("dev-hold", { phase, x, y });
+        const { phase, x, y, record, area } = JSON.parse(text);
+        if (record === true) recording.toggle();
+        else if (area) helper.send("dev-area", area);
+        else helper.send("dev-hold", { phase, x, y });
       } catch {}
     });
   }
 
   return {
-    start: reread,
+    start(initial) {
+      if (!cloudPage || typeof initial !== "boolean") return reread();
+      flag = initial;
+      known = true;
+      apply();
+    },
     /** For Settings: the switch, where this computer can show it. */
     state: () => (available() ? { available: true, enabled: known && flag, accessibility: accessibility || isTrusted() } : POINT_AND_ASK_UNAVAILABLE),
     async set(enabled) {
@@ -268,21 +326,28 @@ export function createPointAndAsk({ BrowserWindow, screen, request, origin, avai
         body: JSON.stringify({ features: { pointAndAsk: enabled } }),
         signal: AbortSignal.timeout(10_000),
       });
-      if (!response.ok) throw new Error(`the server did not save the switch (${response.status})`);
+      if (!active()) return POINT_AND_ASK_UNAVAILABLE;
+      if (!response.ok) throw new Error("The server did not save the switch");
       flag = enabled;
       known = true;
       apply();
       return this.state();
     },
-    /** Home changed: the flag is read again where this computer's own server is home. */
+    /** Re-read the local flag when this Mac becomes home again. */
     refresh: reread,
     /** Another shortcut took the keys (the talk shortcut): a hold going on ends without opening anything. */
     cancel: () => void helper.send("cancel"),
+    /** Whether the app's menu offers "Point at something". */
+    running: () => runs,
+    /** The app's menu: the crosshair shows without the keys, to click a spot or drag a box. */
+    pointAt: () => { if (runs) helper.send("point-at"); },
     close() {
       closed = true;
       if (flagTimer) clearTimer(flagTimer);
       if (accessWatch) clearTimer(accessWatch);
       flagTimer = accessWatch = null;
+      voice?.close();
+      recording.close();
       helper.stop();
       route.clear();
       card.destroy();

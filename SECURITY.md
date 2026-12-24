@@ -21,10 +21,15 @@ You'll get a response as soon as possible, normally within a few days.
   (service loopback trust, see `docs/self-hosting.md`) a session-less loopback caller — which
   includes every bot's shell — may use only the routes in `SERVICE_ALLOW`
   (`server/request-auth.ts`); reaching an admin route or approving a card that way is a
-  vulnerability. Known and documented, not yet closed: that caller keeps the Slack worker's
-  guarded routes, so a bot's shell can post into an existing Full-access thread, or open one while
-  shared Full access is on, and get Full-access work done without a card. A worker-only relay token
-  is the planned fix.
+  vulnerability. The Slack worker's five mutation routes (open a thread, the guarded send, stopping
+  a request, withdrawing a queued line, declining a card) can also be put behind a relay token only
+  the worker holds: with `OMB_SLACK_RELAY_TOKEN` set on the server, a session-less loopback caller
+  reaches them only with the matching `x-openmausbot-relay-token` header, and the server removes the
+  variable from its own environment after reading it so engines it starts do not inherit it. It is
+  off by default and changes nothing until set; the worker must be updated to send the header before
+  the server enables it, or its calls start answering 403. Without it, those routes stay open to
+  that caller: a bot's shell can post into an existing Full-access thread, or open one while shared
+  Full access is on, and get Full-access work done without a card.
 - `openmausbot login` asks through `POST /api/auth/cli-login`, which needs no session and grants
   nothing: only Allow in the owner's or an admin's window (an admin route behind the same gate)
   mints a session, and the terminal collects it once with a secret only it holds. A way to get a
@@ -53,4 +58,10 @@ You'll get a response as soon as possible, normally within a few days.
   non-https address, loads a picture from outside the repository's `announcements/` folder, or makes the download carry
   anything identifying the install or the person is a vulnerability.
 - Spawning must never route user-influenced strings through a shell. Report any `shell: true` /
-  `cmd.exe` string-building you find.
+  `cmd.exe` string-building you find. Two deliberate exceptions exist, both on a shared computer and both behind a
+  person's explicit `terminal` grant: the desktop's shared-computer `run_command`
+  (`electron/shared-computer-access.mjs`), which needs a shell because running the Cloud bot's own command is the
+  operation, and a lent MCP server whose configured launch is a `.cmd` or `.bat` shim, which Windows alone starts
+  through `cmd.exe` (`electron/lent-mcp.mjs`). A shell sees a bot's text at those two points only while the person
+  lends the terminal. A guard test (`scripts/testing/no-shell-spawn.test.ts`) fails on any `shell: true` spawn option in
+  product code, whether the value is a literal, a ternary, or read from the environment or platform.
