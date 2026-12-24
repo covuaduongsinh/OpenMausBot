@@ -1029,6 +1029,7 @@ describe("saving the newer sections", () => {
     // was one) fails below instead of silently dropping what a person saved.
     const samples: Record<keyof typeof CONFIG_PATCH_FIELDS, unknown> = {
       signIn: { admins: ["admin@example.com"] },
+      team: { id: "fixture-team", name: "Fixture Team" },
       defaultModelSelection: { instanceId: "codex", model: "fixture-model" },
       automaticRecovery: { enabled: false },
       postTurnHook: { url: "https://hooks.example.test/usage" },
