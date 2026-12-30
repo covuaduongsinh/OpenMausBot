@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 import localOriginModule from "./local-origin.cjs";
 import { createLocalComputerGrant } from "./local-computer-grant.mjs";
 import { driverFailure } from "./cua-failure.mjs";
-import { createHelperRestarts, followLinuxConnection } from "./cua-restart.mjs";
+import { createHelperRestarts, followLinuxConnection, linuxRestartResult } from "./cua-restart.mjs";
 import { watchDriver } from "./cua-watch.mjs";
 import { missingPermissions } from "./lent-screen-failures.mjs";
 
@@ -40,6 +40,9 @@ const STANDALONE_SOCKET = path.join(
   app.getPath("home"),
   "Library/Caches/cua-driver/cua-driver.sock",
 );
+// The person's own driver may be any version: since 0.77.0 a bare `mcp` serves only a small packed tool list, `--socket`
+// serves the full one on all of them, and versions before 0.77.0 refuse `--legacy-mcp`.
+const STANDALONE_MCP_ARGS = ["mcp", "--socket", STANDALONE_SOCKET];
 const HOST_BUNDLE_ID = "com.openmausbot.app";
 // cua-driver 0.63 reads both as booleans ("0" and "false" both turn them off); "false" everywhere, as Linux needs.
 const CUA_ENV = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "false", CUA_DRIVER_RS_UPDATE_CHECK: "false" };
@@ -77,7 +80,7 @@ const localComputerGrant = createLocalComputerGrant({
 });
 const helperRestarts = createHelperRestarts({
   restart: async () => {
-    if (process.platform === "linux") return (await (await ensureLinuxRuntime()).retry())?.status === "ready";
+    if (process.platform === "linux") return linuxRestartResult(await (await ensureLinuxRuntime()).retry());
     const connection = await startCua({ attempt: RETRY_AFTER_MS.length });
     if (connection?.mode === "embedded" || connection?.mode === "standalone") return true;
     return driverBlocked(connection?.reason) || missingPermissions(connection?.reason).length > 0 ? "needs-person" : false;
@@ -258,7 +261,7 @@ async function attachStandalone(signal) {
     mode: "standalone",
     socketPath: STANDALONE_SOCKET,
     mcpCommand: driver,
-    mcpArgs: ["mcp"],
+    mcpArgs: STANDALONE_MCP_ARGS,
     mcpEnv: { ...CUA_ENV },
   };
 }
@@ -370,7 +373,7 @@ export async function startCua({ attempt = 0, askPermissions = false } = {}) {
       mode: "standalone",
       socketPath: STANDALONE_SOCKET,
       mcpCommand: binary,
-      mcpArgs: ["mcp"],
+      mcpArgs: STANDALONE_MCP_ARGS,
       mcpEnv: { ...CUA_ENV },
     };
   } else {

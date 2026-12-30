@@ -114,7 +114,8 @@ export function replyAttachmentGroup(text: string, attachments: readonly Message
 } {
   const attached = splitMessageAttachments(attachments);
   const links = collectMessageFiles(text);
-  const linkedNames = new Set(links.map((link) => link.name));
+  const linkedName = (link: GalleryFile) => attachmentBasename(localFilePath(link.path) ?? link.path);
+  const linkedNames = new Set(links.map(linkedName));
   const delivered: Record<string, string> = {};
   const files: GalleryFile[] = [];
   const deliveredNames = new Map<string, number>();
@@ -125,7 +126,7 @@ export function replyAttachmentGroup(text: string, attachments: readonly Message
   }
   const taken = new Set([...attached.images, ...attached.files.map((file) => file.path)].map(fileIdentity));
   for (const link of links) {
-    if (Object.hasOwn(delivered, link.name) || taken.has(fileIdentity(link.path))) continue;
+    if (Object.hasOwn(delivered, linkedName(link)) || taken.has(fileIdentity(link.path))) continue;
     if (isVideoAttachment(link.path) || isAudioAttachment(link.path)) files.push(link);
   }
   return { images: attached.images, files, delivered, originals: attached.originals };
@@ -639,7 +640,7 @@ export function AttachmentGallery({ images = [], files = [], originals, message,
           <div className="flex max-w-full flex-wrap gap-2">
             {thumbs.map((item) => item.kind === "image" && (
               <div key={item.key} className="min-w-0" title={item.image.name} {...reveal.targetProps(item.source)}>
-                <AttachmentThumbnail key={item.image.src} image={item.image} eager={eager} onPreview={(opener, full) => openImage(item.image, item.key, opener, full)} fullButton className="h-24 w-auto max-w-48 rounded-2xl border-0" />
+                <AttachmentThumbnail key={item.image.src} image={item.image} eager={eager} onPreview={(opener, full) => openImage(item.image, item.key, opener, full)} fullButton shortSide={96} className="h-24 w-auto max-w-48 rounded-2xl border-0" />
               </div>
             ))}
           </div>
@@ -685,7 +686,7 @@ export function AttachmentGallery({ images = [], files = [], originals, message,
         <div className="flex flex-col items-start gap-1.5">
           {documents.map((item) => item.kind === "audio" && message
             ? <span key={`${message.threadId}:${message.messageId}:${item.key}`} className="contents" {...reveal.targetProps(item.source)}><AudioAttachment file={item.file} message={message} /></span>
-            : item.kind === "file" && <span key={item.key} className={message && edits.has(item.file.path) ? "flex max-w-full items-center gap-1" : "contents"} {...reveal.targetProps(item.source)}><AttachedFileChip file={item.file} linked={item.file.linked} message={message} className="max-w-none rounded-xl border-hairline/25 bg-transparent" />{message && edits.has(item.file.path) && <WhatChangedButton path={item.file.path} name={item.file.name} message={message} source={edits.get(item.file.path)!} />}</span>)}
+            : item.kind === "file" && <span key={item.key} className={message && edits.has(item.file.path) ? "flex max-w-full items-center gap-1" : "contents"} {...reveal.targetProps(item.source)}><AttachedFileChip file={item.file} linked={item.file.linked} message={message} className="max-w-full rounded-xl border-hairline/25 bg-transparent" />{message && edits.has(item.file.path) && <WhatChangedButton path={item.file.path} name={item.file.name} message={message} source={edits.get(item.file.path)!} />}</span>)}
         </div>
       )}
       {items.length > limit && (

@@ -25,6 +25,7 @@ import {
   CREDENTIAL_PROMPT,
   LEARN_PROMPT,
   PROFILE_PROMPT,
+  THREADS_PROMPT,
   TRIGGER_PROMPT,
   WIDGET_PROMPT,
   JUST_DO_IT_PROMPT,
@@ -267,9 +268,6 @@ describe("computerPrompt", () => {
     expect(computerPrompt("local")).not.toContain(SANDBOX_DESKTOP_INPUT);
     expect(computerPrompt("box")).not.toContain(SANDBOX_DESKTOP_INPUT);
   });
-  it("is empty with no computer", () => {
-    expect(computerPrompt(null)).toBe("");
-  });
 
   it("shares the authorized sign-in policy across every computer and browser surface", () => {
     expect(computerPrompt("vm-private")).toContain("your own isolated Cua sandbox");
@@ -355,6 +353,12 @@ describe("computerPrompt", () => {
 });
 
 describe("shared sentences", () => {
+  it("shows how to link another bot's chat and what to do without both IDs", () => {
+    expect(THREADS_PROMPT).toContain("[Bot name · Chat title](openmausbot://thread/THREAD_ID?bot=BOT_ID)");
+    expect(THREADS_PROMPT).toContain("If either ID is unknown, give the bot name and chat title in plain text");
+    expect(THREADS_PROMPT).toContain("#Title");
+  });
+
   it("each begins with one space so they concatenate onto the persona line", () => {
     for (const sentence of [COMPOSIO_PROMPT, CREDENTIAL_PROMPT, TRIGGER_PROMPT, ROUTINE_EXECUTION_PROMPT, AUTOMATION_REPLY_PROMPT, LEARN_PROMPT, WEBHOOK_PROMPT, PROFILE_PROMPT, SIGN_IN_PROMPT]) {
       expect(sentence.startsWith(" ")).toBe(true);
@@ -380,6 +384,9 @@ describe("shared sentences", () => {
 
   it("configuration prompts follow actual applied or pending results without elevating another bot", () => {
     expect(PROFILE_PROMPT).toContain("propose_profile");
+    expect(PROFILE_PROMPT).toContain("explicit standing rules");
+    expect(PROFILE_PROMPT).toContain("bots.everyBotRules");
+    expect(PROFILE_PROMPT).toContain("bots.model, ai.backupModel, bot overrides and pinned threads");
     for (const prompt of [PROFILE_PROMPT, LEARN_PROMPT]) {
       expect(prompt).toContain("continue the requested work without asking for another confirmation");
       expect(prompt).toContain("Never claim success before an applied result");
@@ -754,6 +761,11 @@ describe("a heavy bot", () => {
     // a long Soul with little memory: tidying would not help
     expect(heavyPrompt([section("memory", 1_000), section("soul", HEAVY_PROMPT_BYTES)])).toBe(false);
   });
+});
+
+it("tells a bot whether it is one person's or the team's", () => {
+  expect(botPersona({ name: "Kiwi", title: "Tracker" })).toBe("You are Kiwi, a personal bot in OpenMausBot. Role: Tracker.");
+  expect(botPersona({ name: "Kiwi", title: "Tracker" }, true)).toBe("You are Kiwi, a bot this team shares in OpenMausBot. Role: Tracker.");
 });
 
 describe("the MausBot app map", () => {

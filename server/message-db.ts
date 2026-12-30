@@ -13,9 +13,10 @@ import { GOAL_MESSAGE_INDEXES_SQL } from "./message-db-goals.ts";
 import { ensureMemoryIndex } from "./message-db-memory-index.ts"; import { createAttachmentNameIndex, STORED_UPLOAD_NAME } from "./message-db-attachment-names.ts";
 import { cjkSearchText, cjkTokenParts, ensureSearchIndex, ftsPhrase, hasCjk, withoutSearchMarks } from "./cjk-search.ts";
 import { attentionSelect } from "./message-db-attention.ts";
+import { PEER_NOTE_HEAD_CHARS, recallRows, memoryRows, type RecallRow } from "./message-db-recall.ts";
 import { ensureNotificationLog } from "./message-db-notification-schema.ts";
 import { ensureThreadPurges } from "./thread-purges.ts";
-import { MessageSearchWorker } from "./message-search-worker.ts"; import { messageWritten } from "./message-writes.ts";
+import { MessageSearchWorker } from "./message-search-worker.ts"; import { messageRow, messageWritten, UPDATE_MESSAGE, UPSERT_MESSAGE } from "./message-writes.ts";
 import { searchMessagesInDatabase, type SearchHit } from "./message-search-query.ts";
 import type { Notification, NotificationLogEntry } from "../shared/notification.ts";
 export type { SearchHit } from "./message-search-query.ts";
@@ -24,9 +25,9 @@ export { workingGoalRunMessages } from "./message-db-goals.ts";
 const DB_FILE = () => join(DATA_DIR, "messages.db");
 /** The rows the Today page reads, and among them the failed tool calls. JSON.stringify escapes every quote inside a
  * string value, so a stored row holds the bare text "ok":false only as a real key. */
-const WORK_KINDS = "kind IN ('activity', 'digest', 'options')";
+export const WORK_KINDS = "kind IN ('activity', 'digest', 'options')";
 const OPEN_SUBAGENT = "kind = 'subagent' AND json_extract(json, '$.subagent.status') = 'running'";
-const CARD_KINDS = "kind IN ('secret', 'signin', 'connector')";
+export const CARD_KINDS = "kind IN ('secret', 'signin', 'connector')";
 /** A routine's report that ended on a NEEDS INPUT question (automation-reports.ts): no card, yet it waits on the person. */
 const ROUTINE_ASK = "kind = 'text' AND json_extract(json, '$.automation.needsYou') IS NOT NULL AND json_extract(json, '$.automation.copyOf') IS NULL";
 const FAILED_CALL = "kind = 'activity' AND instr(json, '\"ok\":false') > 0";
@@ -42,6 +43,7 @@ let statements = new Map<string, StatementSync>();
 /** SQLite keeps writing to a database file deleted under it without an error, so the file is looked for again this often. */
 const FILE_RECHECK_MS = 1_000;
 let searchWorker: MessageSearchWorker | null = null;
+let recallWorker: MessageSearchWorker | null = null;
 let closingSearch: Promise<void> = Promise.resolve();
 
 function open(): DatabaseSync {
@@ -125,14 +127,6 @@ function ensureRecallIndex(db: DatabaseSync): void {
     throw describeMissingFts5(error) ?? error;
   }
 }
-
-// INSERT OR REPLACE skips the delete trigger (SQLite fires it only with recursive triggers on), so upsert to keep FTS in step.
-const UPSERT_MESSAGE =
-  "INSERT INTO messages (thread_id, id, at, role, kind, text, json, search_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
-  "ON CONFLICT(thread_id, id) DO UPDATE SET at = excluded.at, role = excluded.role, kind = excluded.kind, " +
-  "text = excluded.text, json = excluded.json, search_text = excluded.search_text";
-const messageRow = (threadId: string, message: Message) =>
-  [threadId, message.id, message.at, message.role, message.kind, message.text ?? null, JSON.stringify(message), cjkSearchText(message.text)] as const;
 
 const ACTIVE_LEAF = "SELECT active_leaf_id FROM thread_state WHERE thread_id = ?";
 function db(): DatabaseSync {
@@ -471,7 +465,11 @@ export function appendMessage(threadId: string, message: Message): void {
 }
 
 export function updateMessage(threadId: string, message: Message): void {
-  const json = JSON.stringify(message); prepared("UPDATE messages SET at = ?, role = ?, kind = ?, text = ?, json = ?, search_text = ? WHERE thread_id = ? AND id = ?").run(message.at, message.role, message.kind, message.text ?? null, json, cjkSearchText(message.text), threadId, message.id); messageWritten(json); attachmentNameIndex.written(threadId, message.id, json);
+  const row = messageRow(threadId, message);
+  const fields = row.slice(2);
+  if (!prepared(UPDATE_MESSAGE).run(...fields, threadId, message.id, ...fields).changes) return;
+  messageWritten(row[6]);
+  attachmentNameIndex.written(threadId, message.id, row[6]);
 }
 
 /** First-reply rescue rows that never settled or ended: at boot, every one of them belongs to a turn that is gone. */
@@ -554,15 +552,16 @@ export function openCardRows(): Array<{ threadId: string; id: string; at: number
   ).all() as Array<{ threadId: string; id: string; at: number; card: string | null; fromBotId: string | null; copyOf: string | null }>;
 }
 
+export const cardsSinceSql = (columns: string): string =>
+  `SELECT ${columns} FROM messages INDEXED BY messages_cards_at WHERE ${CARD_KINDS} AND at >= ? ` +
+  `UNION SELECT ${columns} FROM messages INDEXED BY messages_routine_asks WHERE ${ROUTINE_ASK} AND at >= ? ` +
+  `UNION SELECT ${columns} FROM messages INDEXED BY messages_work_at WHERE ${WORK_KINDS} AND kind = 'options' AND at >= ? ` +
+  "AND json_extract(json, '$.card.requestId') IS NOT NULL AND json_extract(json, '$.card.answered') IS NULL AND coalesce(json_extract(json, '$.card.dismissed'), 0) = 0";
+
 /** The conversations with a card or a routine's question asked since `since` that has not been answered, oldest first;
  * the caller reads each one. */
 export function threadsWithCardsSince(since: number): string[] {
-  const rows = prepared(
-    `SELECT DISTINCT thread_id AS threadId FROM messages INDEXED BY messages_cards_at WHERE ${CARD_KINDS} AND at >= ? ` +
-    `UNION SELECT DISTINCT thread_id AS threadId FROM messages INDEXED BY messages_routine_asks WHERE ${ROUTINE_ASK} AND at >= ? ` +
-    `UNION SELECT DISTINCT thread_id AS threadId FROM messages INDEXED BY messages_work_at WHERE ${WORK_KINDS} AND kind = 'options' AND at >= ? ` +
-    "AND json_extract(json, '$.card.requestId') IS NOT NULL AND json_extract(json, '$.card.answered') IS NULL AND coalesce(json_extract(json, '$.card.dismissed'), 0) = 0",
-  ).all(since, since, since) as Array<{ threadId: string }>;
+  const rows = prepared(cardsSinceSql("DISTINCT thread_id AS threadId")).all(since, since, since) as Array<{ threadId: string }>;
   return rows.map((row) => row.threadId);
 }
 
@@ -702,6 +701,15 @@ export function searchMessagesAsync(query: string, limit = 40, threadId?: string
   return searchWorker.search(query, limit, threadId);
 }
 
+export async function lookupRecall(query: string, threadIds: readonly string[], memoryIds: readonly string[], messageLimit: number, memoryLimit: number) {
+  const match = ftsQuery(query, "any");
+  if (!match || (!threadIds.length && !memoryIds.length)) return { messages: [], memory: [] };
+  db();
+  recallWorker ??= new MessageSearchWorker(DB_FILE());
+  const rows = await recallWorker.recall({ match, threadIds, memoryIds, messageLimit, memoryLimit });
+  return { messages: messageHits(rows.messages), memory: rows.memory.map(memoryHits) };
+}
+
 export interface RecallHit {
   threadId: string;
   messageId: string;
@@ -716,8 +724,6 @@ export interface RecallHit {
 function peerAuthor(peerName: string | null, text: string): string | null {
   return peerName ?? peerProvenanceAuthor(text);
 }
-
-const PEER_NOTE_HEAD_CHARS = 160;
 
 const STOP_WORDS = new Set(
   "a an and are as at be by did do for from had has have how i in is it its of on or that the this to was we were what when where which who why with you your".split(" "),
@@ -738,11 +744,12 @@ function ftsQuery(query: string, mode: SearchMode = "all"): string | null {
   return (content.length ? content : tokens).map(ftsPhrase).join(" ");
 }
 
-/** FTS5's unicode61 tokenizer cannot tell "-10" from "10" or "c++" from "c", even quoted, so punctuation terms are skipped. */
+/** FTS5's unicode61 tokenizer cannot tell "-10" from "10" or "c++" from "c", even quoted, so punctuation terms are skipped.
+ * It drops most vowel signs too, so a single letter with its signs ("है") would match that letter anywhere. */
 export function recallMatchTerm(term: string): string | null {
-  if (!/^[\p{L}\p{N}]+$/u.test(term)) return null;
+  if (!/^(?!.\p{M}+$)[\p{L}\p{N}][\p{L}\p{M}\p{N}]*$/u.test(term)) return null;
   if (hasCjk(term)) return ftsPhrase(term);
-  if (!/^\p{L}{4,}$/u.test(term)) return `"${term}"`;
+  if (!/^(?:\p{L}[\u0300-\u036f]*){4,}$/u.test(term)) return `"${term}"`;
   const stem = term.length > 4 && term.endsWith("s") && !term.endsWith("ss") ? term.slice(0, -1) : term;
   return `"${stem}"*`;
 }
@@ -774,8 +781,6 @@ export function recallWords(text: string): { words: string[]; bigrams: string[] 
 
 /** Words first, then the CJK bigrams, each list capped on its own so a long Chinese message cannot crowd out the words. */
 export const recallTerms = (query: string): string[] => ((parts) => [...parts.words.slice(0, 16), ...parts.bigrams.slice(0, 24)])(recallWords(query));
-
-const SNIPPET_TOKENS = 48;
 
 export function readMessageText(
   threadId: string,
@@ -824,28 +829,10 @@ function rangeClause(range: RecallRange | undefined, column: string): { sql: str
 export function recallMessages(query: string, threadIds: readonly string[], limit = 12, range?: RecallRange, mode: SearchMode = "all"): RecallHit[] {
   const match = ftsQuery(query, mode);
   if (!match || !threadIds.length) return [];
-  const placeholders = threadIds.map(() => "?").join(", ");
-  const window = rangeClause(range, "m.at");
-  const rows = db()
-    .prepare(
-      "SELECT m.thread_id, m.id, m.at, m.role, m.kind, json_extract(m.json, '$.from.name') AS from_name, " +
-        `json_extract(m.json, '$.peerAsk.name') AS peer_name, substr(m.text, 1, ${PEER_NOTE_HEAD_CHARS}) AS head, ` +
-        `snippet(messages_fts, 0, '[', ']', '…', ${SNIPPET_TOKENS}) AS snippet ` +
-        "FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid " +
-        `WHERE messages_fts MATCH ? AND m.kind IN ('text', 'digest') AND m.thread_id IN (${placeholders})${window.sql} ` +
-        "ORDER BY (m.kind = 'digest'), bm25(messages_fts), m.at DESC LIMIT ?",
-    )
-    .all(match, ...threadIds, ...window.params, limit) as Array<{
-    thread_id: string;
-    id: string;
-    at: number;
-    role: string;
-    kind: string;
-    from_name: string | null;
-    peer_name: string | null;
-    head: string;
-    snippet: string;
-  }>;
+  return messageHits(recallRows(prepared, match, threadIds, rangeClause(range, "at"), limit));
+}
+
+function messageHits(rows: RecallRow[]): RecallHit[] {
   return rows.map((row) => {
     const peer = peerAuthor(row.peer_name, row.head);
     return {
@@ -967,24 +954,18 @@ export interface MemoryHit {
 export function recallMemory(query: string, botId: string, limit = 12, mode: SearchMode = "all"): MemoryHit[] {
   const match = ftsQuery(query, mode);
   if (!match) return [];
-  const rows = prepared(
-      "SELECT f.path, f.mtime_ms, " +
-        `snippet(memory_fts, 0, '[', ']', '…', ${SNIPPET_TOKENS}) AS snippet ` +
-        "FROM memory_fts JOIN memory_files f ON f.rowid = memory_fts.rowid " +
-        "WHERE memory_fts MATCH ? AND f.bot_id = ? " +
-        (mode === "any" ? "AND f.path NOT IN ('MEMORY.md', 'memory/archive.md') AND f.path NOT LIKE 'memory/log/%' " : "") +
-        "ORDER BY bm25(memory_fts), f.mtime_ms DESC LIMIT ?",
-    )
-    // SAFETY: the SELECT names exactly these three columns; snippet() is never null
-    .all(match, botId, limit) as Array<{ path: string; mtime_ms: number; snippet: string }>;
+  return memoryHits(memoryRows(prepared, match, botId, limit, mode));
+}
+
+function memoryHits(rows: ReturnType<typeof memoryRows>): MemoryHit[] {
   return rows.map((row) => ({ file: row.path, at: row.mtime_ms, snippet: withoutSearchMarks(row.snippet).replace(/\s+/g, " ").trim() }));
 }
 
 /** Await before maintenance replaces the database or shutdown releases its lease. */
 export async function closeMessageSearch(): Promise<void> {
-  const worker = searchWorker;
-  searchWorker = null;
-  if (worker) closingSearch = Promise.all([closingSearch, worker.close()]).then(() => {});
+  const search = searchWorker, recall = recallWorker;
+  searchWorker = recallWorker = null;
+  if (search || recall) closingSearch = Promise.all([closingSearch, search?.close(), recall?.close()]).then(() => {});
   await closingSearch;
 }
 

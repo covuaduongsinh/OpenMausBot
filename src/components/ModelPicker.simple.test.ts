@@ -686,6 +686,12 @@ describe("the model picker in Simple mode", () => {
     }));
   });
 
+  it.each([[true, true], [false, false]] as const)("sets the bot's own model from its settings only for an owner or admin (owner status: %s)", (ownerOrAdmin, updateBotDefault) => {
+    fixture.ownerOrAdmin = ownerOrAdmin;
+    pane(open(bot(), { contained: true }))!.props.onPick(instance("claude"), "claude-haiku-4-5-20251001");
+    expect(fixture.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ type: "setModel", threadId: "thread-scout", updateBotDefault }));
+  });
+
   it("lets a contained Antigravity picker return a named variant to the session setting", () => {
     const variants = [{ id: "low", label: "Low" }, { id: "high", label: "High" }];
     fixture.instances = [{ ...engine("antigravity", "antigravityAgent", "Google Gemini", "subscription", [
@@ -702,6 +708,18 @@ describe("the model picker in Simple mode", () => {
     expect(fixture.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
       type: "setModel", selection: { instanceId: "antigravity", model: "gemini-3.8-flash" },
     }));
+  });
+
+  it.each([[true, true], [false, false]] as const)("returns the bot's own variant to the session setting only for an owner or admin (owner status: %s)", (ownerOrAdmin, updateBotDefault) => {
+    fixture.ownerOrAdmin = ownerOrAdmin;
+    const variants = [{ id: "low", label: "Low" }, { id: "high", label: "High" }];
+    fixture.instances = [{ ...engine("antigravity", "antigravityAgent", "Google Gemini", "subscription", [
+      { id: "gemini-4-neon", label: "Gemini 4 Neon", variants },
+    ]), capabilities: { modelVariants: true } }];
+    const neon = { instanceId: "antigravity", model: "gemini-4-neon" };
+    const simple = pane(open({ ...bot(), modelSelection: { ...neon, variant: "low" } }, { contained: true }))!;
+    (simple.props as { onResetVariant: () => void }).onResetVariant();
+    expect(fixture.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ type: "setModel", selection: neon, updateBotDefault }));
   });
 
   it.each([true, false] as const)("lets the bot panel's picker return its conversation's variant to the session setting, in that conversation only (owner: %s)", (ownerOrAdmin) => {
@@ -1075,6 +1093,13 @@ describe("a thread's picker and its bot's model", () => {
     return { ...profile, modelSelection: threadModel ?? opus };
   }
 
+  it.each([false, null])("limits the reset hint to this thread without confirmed admin access (%s)", (allowed) => {
+    fixture.ownerOrAdmin = allowed;
+    const bot = scout(haiku);
+    const html = menu(go(open(bot), bot, "model").html);
+    expect(region(html, "data-follow-bot-model", 'role="separator"')).toContain("Reset the model and effort for this thread.");
+  });
+
   it("offers the bot's model to a thread on its own in one row, and picking it is a thread-only pick of the bot's model", () => {
     const onHaiku = scout(haiku);
     const opened = open(onHaiku);
@@ -1082,6 +1107,7 @@ describe("a thread's picker and its bot's model", () => {
     expect(menu(opened.html)).not.toContain("data-follow-bot-model");
     const html = menu(go(opened, onHaiku, "model").html);
     expect(html).toContain("Use Scout&#x27;s model");
+    expect(region(html, "data-follow-bot-model", 'role="separator"')).toContain("Reset the model and effort for this thread and new threads.");
     expect(html).toContain('title="Claude · Opus 5.5"');
     expect(html).toContain('data-follow-bot-model="true" aria-pressed="false"');
     expect(region(html, "data-follow-bot-model", 'role="separator"')).toContain(">Opus 5.5</span>");

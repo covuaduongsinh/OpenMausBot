@@ -1,12 +1,18 @@
 // What Files never carries, and the name rules between a PC (Windows or macOS) and the Linux Cloud. One module for both
 // sides: the desktop imports it directly, the Cloud's server through its bundle.
 
+import { createHash } from "node:crypto";
+
 // Room this computer keeps free for itself while bots' work comes down.
 export const RESERVE_BYTES = 1024 ** 3;
 /** Room My Cloud keeps free for itself and its bots: shared files never fill it past this. */
 export const cloudReserveBytes = (totalBytes) => Math.max(2 * 1024 ** 3, Math.ceil(totalBytes * 0.15));
 export const CHUNK_BYTES = 16 * 1024 ** 2;
 export const MIN_CHUNK_BYTES = 512 * 1024;
+/** The most content one POST /api/sync/folders/<id>/together carries: two at once still arrive in time at 32 KB/s. */
+export const TOGETHER_FILES = 64;
+export const TOGETHER_BYTES = 512 * 1024;
+export const TOGETHER_FILE_BYTES = 256 * 1024;
 export const QUIET_MS = 2_000;
 export const TRASH_DAYS = 30;
 
@@ -47,6 +53,13 @@ export function neverFromCloud(path) {
     const folder = index < parts.length - 1;
     return VCS_METADATA.has(part.toLowerCase()) || skipped(folder ? part.toLowerCase() : part, folder);
   });
+}
+
+/** One hash over a folder's files in any order: equal only for the same paths, as they are written, with the same contents. */
+export function listHash(files) {
+  // No wire path holds a NUL and every sha256 is as long, so two different lists never read as the same text.
+  const lines = files.map(({ path, sha256 }) => `${path}\0${sha256}\n`).sort();
+  return createHash("sha256").update(lines.join("")).digest("hex");
 }
 
 /** Why a Windows PC cannot hold this path, or null. */

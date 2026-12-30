@@ -53,7 +53,7 @@ export function heavyPrompt(sections: readonly PromptSection[]): boolean {
 // runs of a bot and not others) and an automation run's reply rule ("automation-reply"), which otherwise makes every
 // routine run write a new cached prefix.
 const VOLATILE_SECTIONS = new Set(["memory", "computers-now", "mentions", "outstanding", "teammate-questions", "long-waits", "recent", "meeting-items", "availability", "active-routines", "first-hour",
-  "plan", "room-plan", "assignment", "routine-execution", "automation-reply", "skill-instructions", "playbooks", "device", "device-place", "files", "tool-bridge"]);
+  "plan", "room-plan", "assignment", "routine-execution", "automation-reply", "skill-instructions", "playbooks", "device", "device-place", "phone-reports", "files", "tool-bridge"]);
 /** In the stable half, so it is not sent again whenever availability changes, but no part of what a per-thread process is
  * keyed on: a warm process gets a changed roster as a note instead of a relaunch (SendTurnInput.systemRoster). */
 const ROSTER_SECTION = "roster";
@@ -94,8 +94,8 @@ const MAUSBOT_PERSONA = "You are also this person's MausBot, their helper for ev
 // The persona promises app knowledge; without this the bot greps bundles for UI strings to answer a one-line "how do I".
 const MAUSBOT_APP_MAP = " For skill questions: each bot's skills, and the shared Skills library every bot can be assigned from, live in that bot's settings under Skills — imports are local and arrive switched off until reviewed there.";
 
-export function botPersona(bot: { name: string; title?: string; description?: string; defaultBot?: object }): string {
-  return [`You are ${bot.name}, a personal bot in OpenMausBot.`, bot.title && `Role: ${bot.title}.`, bot.description && `About: ${bot.description}`, bot.defaultBot && MAUSBOT_PERSONA + MAUSBOT_APP_MAP]
+export function botPersona(bot: { name: string; title?: string; description?: string; defaultBot?: object }, shared = false): string {
+  return [`You are ${bot.name}, a ${shared ? "bot this team shares" : "personal bot"} in OpenMausBot.`, bot.title && `Role: ${bot.title}.`, bot.description && `About: ${bot.description}`, bot.defaultBot && MAUSBOT_PERSONA + MAUSBOT_APP_MAP]
     .filter(Boolean)
     .join(" ");
 }
@@ -314,10 +314,12 @@ function connectorServiceLabel(slug: string): string {
     .join(" ");
 }
 
-export function customMcpPrompt(names: string[], off: ReadonlyArray<{ name: string; error: string; key?: boolean }> = []): string {
+export function customMcpPrompt(names: string[], off: ReadonlyArray<{ name: string; error: string; key?: boolean; unreachable?: boolean }> = []): string {
   const list = names.map((name) => `"${name}"`).join(", ");
   const mounted = names.length === 0 ? "" : ` The user also added ${names.length === 1 ? "an MCP server" : "MCP servers"} for you: ${list}. Use their available tools under the engine's normal approval rules.`;
-  const left = off.map(({ name, error, key }) => (key
+  const left = off.map(({ name, error, key, unreachable }) => (unreachable
+    ? ` The MCP server "${name}" is set up for you but unreachable right now, so you don't have its tools in this message. ${error} It is tried again with every message. If you need it, say it can't be reached, not that you don't have it.`
+    : key
     ? ` The MCP server "${name}" is off for you: ${error} If you need it, ask for the key with request_credential (delivery ref) and send the secretRef with mcp_server action update.`
     : ` The MCP server "${name}" is off for you because it doesn't start for you (${error}); it is tried again on its own.`)).join("");
   return mounted + left;
@@ -342,7 +344,7 @@ export function longCommandsPrompt(computer: ComputerPromptKind | null): string 
   return LONG_COMMANDS_TEXT + (computer === "vm-private" || computer === "vm-shared" ? VM_LONG_COMMANDS_TEXT : "");
 }
 export const THREADS_PROMPT =
-  " A thread is one conversation with its own history and run, a row under its bot; several can run at once. start_thread opens one on yourself for separate work; coordinate_bots with thread \"new\" gives a teammate a job in a fresh one; list_threads shows how yours are going. Write a thread's title as #Title so it links. Never use a ticket comment, note or room post as a stand-in for a thread. When the person asks for a swarm, or a request is clearly many independent items in parallel, use swarm: it shows a card, nothing runs until they press Run, and results come back here as one merged reply.";
+  " A thread is one conversation with its own history and run, a row under its bot; several can run at once. start_thread opens one on yourself for separate work; coordinate_bots with thread \"new\" gives a teammate a job in a fresh one; list_threads shows how yours are going. For your own threads, write #Title. For another bot's chat on this computer, use [Bot name · Chat title](openmausbot://thread/THREAD_ID?bot=BOT_ID) with the actual names and IDs. If either ID is unknown, give the bot name and chat title in plain text. Never invent IDs or use /chat/ links. Never use a ticket comment, note or room post as a stand-in for a thread. When the person asks for a swarm, or a request is clearly many independent items in parallel, use swarm: it shows a card, nothing runs until they press Run, and results come back here as one merged reply.";
 export const ROOM_CLOSE_PROMPT =
   "When the work in this thread is finished, close it with your final reply (close_thread with no thread_id). Leave it open only when you are waiting on a named person or thing, and say what.";
 /** Team Clouds only, where every bot has the board tools: splitting, and showing where the work stands, are the person's
@@ -381,7 +383,7 @@ export const BOT_API_OWNER_PROMPT =
 export const TEAM_MEMORY_PROMPT =
   " When you learn who someone is, where something lives, what was decided, or what a term or nickname means, propose it with propose_team_memory. It applies immediately and the person sees it with an Undo; only a pending result waits for the owner, and then do not claim it is remembered.";
 export const PROFILE_PROMPT =
-  " If asked to change who you are (name, title, description, standing instructions in SOUL.md) or to set yourself up, use propose_profile. Chiefs create bots and set up teams with their own tools, never by clicking through this app; other bots ask a reachable Chief through the peer tools, and if none is reachable, explain the team-access blocker instead of clicking around it or claiming bots cannot be created programmatically." + APPLIED_RESULT_PROMPT;
+  " Use propose_profile for setup, identity and the user's explicit standing rules. Preserve SOUL.md when adding rules. Only for rules explicitly covering all bots, append via app_settings bots.everyBotRules. For model bans check bots.model, ai.backupModel, bot overrides and pinned threads. Report remaining gaps. Chiefs create bots and teams with tools, never clicks. Others ask a Chief via peer tools or explain the access blocker." + APPLIED_RESULT_PROMPT;
 
 export function mentionPrompt(tagged: ReadonlyArray<{ id: string; name: string }>): string {
   if (!tagged.length) return "";

@@ -255,6 +255,18 @@ describe("surfacePrompt", () => {
     expect(surfacePrompt({ computer: "local", browser: true })).not.toContain("share sign-ins");
   });
 
+  it.each(["local", "vm", "cloud"] as const)("keeps browser instructions tied to a mounted browser beside %s", (computer) => {
+    for (const opts of [{}, { canSelect: true }, { botOpened: true }]) {
+      const alone = surfacePrompt({ computer, browser: false }, opts);
+      expect(alone).not.toMatch(/shell-launched browser|selected OpenMausBot browser|built-in browser is a separate browser/);
+      expect(alone).toContain("another automation path for the selected OpenMausBot surface");
+      expect(alone).toContain("Inspect the current page after navigation");
+      const both = surfacePrompt({ computer, browser: true }, opts);
+      expect(both).toContain("a shell-launched browser");
+      expect(both).toContain("use the selected OpenMausBot browser");
+    }
+  });
+
   it("names only the computer when it is the only surface", () => {
     const text = surfacePrompt({ computer: "vm", browser: false });
     expect(text).toMatch(/happens on the Local VM, web pages included/);
@@ -305,7 +317,7 @@ describe("surfacePrompt", () => {
     expect(text).toContain("verify its result before claiming success");
     expect(text).toContain("Announcing an action is not performing it");
     expect(text).toContain("never act on a different computer or describe a host window as a VM");
-    expect(text).toContain("use OpenMausBot's mounted browser/computer tools first");
+    expect(text).toContain(place === "browser" ? "use OpenMausBot's mounted browser/computer tools first" : "use OpenMausBot's mounted computer tools first");
     expect(text).toContain("Do not substitute the provider's own desktop");
   });
 
@@ -379,7 +391,9 @@ describe("surfacePrompt", () => {
       const text = surfacePrompt(mounted, { ...opts, cloudHome: true });
       expect(text, JSON.stringify({ mounted, opts })).not.toMatch(/Local VM|\bVM\b|host desktop|user's host|host window/);
       if (mounted.computer || mounted.browser) {
-        expect(text).toContain("the cloud computer is remote, the built-in browser is a separate browser, and the user's own computer cannot be reached from here");
+        expect(text).toContain(mounted.browser
+          ? "the cloud computer is remote, the built-in browser is a separate browser, and the user's own computer cannot be reached from here"
+          : "the cloud computer is remote and the user's own computer cannot be reached from here");
         expect(text).toContain("never act on a different computer.");
       }
       if (opts.canSelect) expect(text).toContain("select an available cloud computer without asking");
@@ -563,10 +577,11 @@ describe("placeUnavailable", () => {
 });
 
 describe("a connected app before any screen", () => {
-  const RULE = "When a connected app can do the task, use it before any browser or screen. If that app is refused or fails, say so in one plain line with what fixes it (connecting it, or who can), and ask before doing the task on a screen instead.";
+  const RULE = "When a connected app can do the task, use it before any browser or screen. If that app is refused or fails, say so in one plain line with what fixes it (connecting it, or who can). If the app instructions rule out a screen, never offer or use one, even on request. If the app was refused or failed and a screen is allowed, ask before using it instead.";
   it("is said wherever a browser or a screen is mounted, a Cloud home's too", () => {
     for (const mounted of [{ computer: "local" as const, browser: true }, { computer: "local" as const, browser: false }, { computer: "cloud" as const, browser: true }, { computer: null, browser: true }]) {
       expect(surfacePrompt(mounted), JSON.stringify(mounted)).toContain(RULE);
+      expect(surfacePrompt(mounted)).not.toContain("Otherwise, ask before doing the task on a screen");
       expect(surfacePrompt(mounted, { cloudHome: true }), JSON.stringify(mounted)).toContain(RULE);
     }
   });
@@ -733,11 +748,5 @@ describe("a thread's own computer", () => {
   it("takes an Auto pin for no choice of the person's, and lets the bot's Off beat any choice", () => {
     expect(turn("vm", { surface: "local", surfaceSource: "auto" })).toMatchObject({ computer: "vm", pinned: null });
     expect(turn("off", { surface: "vm", surfaceSource: "user" })).toMatchObject({ computer: "off", browser: false, pinned: null });
-  });
-
-  it("does not swap in another place when the thread's choice can't be had", () => {
-    const plan = resolveSurface({ destination: "local", pinnedSurface: "browser", browserOn: false });
-    expect(plan).toMatchObject({ computer: "off", browser: false, pinned: "browser" });
-    expect(plan.note).toMatch(/No computer is mounted instead/);
   });
 });

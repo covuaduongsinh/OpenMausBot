@@ -1,5 +1,5 @@
 import { imeComposing } from "@/lib/send-key";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pause, Play, Plus, Search, Zap } from "lucide-react";
 
 import { automationsFrom, automationSentence, automationStatus, capital, orderAutomations, runLine, statusLine, statusWord, type Automation } from "@/lib/automations";
@@ -13,6 +13,8 @@ import { useBotsApartFromTurns } from "@/state/apart-from-turns";
 import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select";
 import { useAppTriggers } from "@/lib/app-triggers";
 import { useMinuteTick } from "@/lib/minute-tick";
+import { useFeature } from "@/lib/use-feature";
+import { useTeamShell } from "@/lib/team-shell";
 import { AppEventEditor } from "./automations/AppEventEditor";
 import { type AutomationActions, SET_ALL_BUSY, useAllAutomationActions } from "./automations/app-actions";
 import { AutomationPanel } from "./automations/AutomationPanel";
@@ -28,10 +30,13 @@ import { RoutineLogs } from "./routines/RoutineLogs";
 import { RoutineEditor } from "./RoutineCalendarPage";
 import { Select } from "./Select";
 import { Switch } from "./SettingsPrimitives";
+import { AutomationsPage } from "./team/AutomationsPage";
 import { TOOL_PAGE_TITLE, ToolPage, ToolPageActions, ToolPageHeader } from "./ToolPageShell";
 import { UndoToast, useUndoToast } from "./UndoToast";
 import { WebhookEditor } from "./WebhookTrigger";
 import { schedulableBots, useTeamPeople } from "@/state/team-people";
+
+const AutomationCanvas = lazy(() => import("./automations/canvas/AutomationCanvas"));
 
 /** The bot filter earns its place only on a long list shared by several bots; the search box only on a long list. */
 const FILTER_FROM = 9;
@@ -43,7 +48,7 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
     routinesFocus: s.routinesFocus, routines: s.routines, webhooks: s.webhooks, routineRuns: s.routineRuns, routineRunsSince: s.routineRunsSince, sections: s.sections,
     routinesUnreadable: s.config?.routinesUnreadable, routinesLoadState: s.routinesLoadState, hydrated: s.hydrated,
   }), sameFields), bots = useBotsApartFromTurns(), dispatch = useStoreDispatch();
-  const actions = useAllAutomationActions();
+  const actions = useAllAutomationActions(), shell = useTeamShell();
   useMinuteTick();
   const appTriggers = useAppTriggers();
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -57,6 +62,8 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
   const [historyStatus, setHistoryStatus] = useState<RoutineRunStatusFilter>(focus?.runStatus ?? "all");
   const [newText, setNewText] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ kind: SetUpKind; id?: string; botId?: string } | null>(null);
+  const canvasOn = useFeature("automationCanvas");
+  const [canvasId, setCanvasId] = useState<string | null>(null);
   const routinesOnly = window.ogb?.remoteClient?.active === true;
   const visibleBots = bots.filter((bot) => !bot.hidden);
   // An editor reads each bot's threads, so while one is open the page follows every change to the bots.
@@ -70,6 +77,7 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
     // "Open" from a chat card or a notice names the automation: open its panel.
     if (focus?.routineId && focus.section !== "logs" && focus.section !== "history") setOpenId(focus.routineId);
     setHistoryStatus(focus?.runStatus ?? "all");
+    setCanvasId(null);
   }, [focus]);
   useEffect(() => { backButtonRef.current?.focus({ preventScroll: true }); }, []);
 
@@ -96,6 +104,7 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
   const emptyShown = view === "list" && listed.length === 0 && !query && !state.routinesUnreadable && (all.length > 0 || (state.routinesLoadState !== "loading" && state.hydrated));
   const groups = groupByBot(listed, botName);
   const open = all.find((automation) => automation.id === openId) ?? null;
+  const canvas = canvasOn ? all.find((automation) => automation.id === canvasId) ?? null : null;
   const history = focus?.section === "history";
   const openHistoryRun = (run: RoutineRun) => {
     const automation = all.find((candidate) => candidate.id === run.routineId);
@@ -105,25 +114,31 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
       actions.openRun(automation, run);
     } else { setPinnedRunId(run.id); setOpenId(automation.id); }
   };
-  const setAll = usePauseAll(view === "list" && !history ? listed : [], all, JSON.stringify([activeDepartment, showFilter ? botFilter : "all", query, ...(folders.active ? [listed.map(item => item.id).sort()] : [])]), actions);
+  const setAll = usePauseAll(view === "list" && !history && !canvas ? listed : [], all, JSON.stringify([activeDepartment, showFilter ? botFilter : "all", query, ...(folders.active ? [listed.map(item => item.id).sort()] : [])]), actions);
+  const toggle = (automation: Automation) => {
+    if (actions.busy) return;
+    setAll.forget(automation.id);
+    return actions.toggle(automation);
+  };
 
   const editRoutine = editing?.kind === "schedule" ? state.routines.find((routine) => routine.id === editing.id) : undefined;
   const editWebhook = editing?.kind === "webhook" ? state.webhooks.find((webhook) => webhook.id === editing.id) : undefined;
   const editApp = editing?.kind === "app" ? appTriggers.triggers.find((trigger) => trigger.id === editing.id) : undefined;
 
+  if (shell) return <AutomationsPage all={all} actions={actions} />;
   return (
     <ToolPage>
       <ToolPageHeader backLabel={t("automations.back")} onBack={onBack} backRef={backButtonRef} besideSidebar={view === "list"}>
           <h1 data-tour="automations-page" className={TOOL_PAGE_TITLE}>{t("automations.title")}</h1>
           <ToolPageActions>
-            {showDepartments && !history && (
+            {showDepartments && !history && !canvas && (
               <Select size="sm" aria-label={t("automations.allDepartments")} value={activeDepartment} onChange={(event) => { setDepartment(event.target.value); setBotFilter("all"); }} className="max-w-[180px]">
                 <option value="all">{t("automations.allDepartments")}</option>
                 {departments.names.map((name) => <option key={name} value={name}>{name}</option>)}
                 {departments.hasGeneral && <option value={GENERAL_DEPARTMENT}>{t("automations.generalDepartment")}</option>}
               </Select>
             )}
-            {showFilter && view === "list" && !history && (
+            {showFilter && view === "list" && !history && !canvas && (
               <Select size="sm" aria-label={t("automations.allBots")} value={botFilter} onChange={(event) => setBotFilter(event.target.value)} className="max-w-[180px]">
                 <option value="all">{t("automations.allBots")}</option>
                 {departmentBots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
@@ -148,7 +163,11 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
       </ToolPageHeader>
 
       <div className="relative flex min-h-0 flex-1">
-        {history ? (
+        {canvas ? (
+          <Suspense fallback={null}>
+            <AutomationCanvas key={canvas.id} automation={canvas} automations={orderAutomations(all)} botName={botName} onBack={() => { setOpenId(canvas.id); setCanvasId(null); }} onOpen={setCanvasId} />
+          </Suspense>
+        ) : history ? (
           <div className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto w-full max-w-5xl px-4 pt-4 sm:px-6 sm:pt-6">
               <button type="button" onClick={() => dispatch({ type: "showRoutines", view: "list", botId: focus?.botId })} className="text-[12px] text-accent hover:underline">{t("automations.title")}</button>
@@ -226,7 +245,7 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
                           {!!automation.noStartStreak && <div className="mt-1 text-[13px] text-warning" data-automation-no-start="">{t("routines.noStartStreak", { count: automation.noStartStreak })}</div>}
                           {!open && actions.error && actions.errorFor?.endsWith(`:${automation.id}`) && <p role="alert" className="mt-1 text-[12px] text-danger">{actions.error}</p>}
                         </div>
-                        {status.state !== "done" && <Switch checked={automation.enabled} disabled={actions.busy === `toggle:${automation.id}` || actions.busy === SET_ALL_BUSY} title={actions.busy ? t("common.busy") : undefined} aria-label={t("automations.toggle", { name: automation.name })} onClick={() => { setAll.forget(automation.id); void actions.toggle(automation); }} className="relative z-10 mt-0.5 shrink-0" />}
+                        {!automation.readOnly && status.state !== "done" && <Switch checked={automation.enabled} disabled={actions.busy === `toggle:${automation.id}` || actions.busy === SET_ALL_BUSY} title={actions.busy ? t("common.busy") : undefined} aria-label={t("automations.toggle", { name: automation.name })} onClick={() => void toggle(automation)} className="relative z-10 mt-0.5 shrink-0" />}
                       </li>
                     );
                   })}
@@ -241,9 +260,10 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
             </div>
           </div>
         )}
-        {open && (
+        {open && !canvas && (
           <div className="absolute inset-y-0 right-0 z-30 flex shadow-2xl lg:static lg:shadow-none">
-            <AutomationPanel key={`${open.id}:${pinnedRunId ?? ""}`} pinnedRunId={pinnedRunId} automation={open} sentence={sentenceOf(open)} actions={actions} onClose={() => { setOpenId(null); setPinnedRunId(undefined); }} onDeleted={() => { setOpenId(null); setPinnedRunId(undefined); }} onEdit={() => setEditing({ kind: open.kind, id: open.id })} />
+            <AutomationPanel key={`${open.id}:${pinnedRunId ?? ""}`} pinnedRunId={pinnedRunId} automation={open} sentence={sentenceOf(open)} actions={{ ...actions, toggle }} onClose={() => { setOpenId(null); setPinnedRunId(undefined); }} onDeleted={() => { setOpenId(null); setPinnedRunId(undefined); }} onEdit={() => setEditing({ kind: open.kind, id: open.id })}
+              {...(canvasOn ? { onCanvas: () => setCanvasId(open.id) } : {})} />
           </div>
         )}
       </div>
@@ -251,7 +271,7 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
       {newText !== null && (
         <NewAutomation initialText={newText} preferredBotId={activeDepartment !== "all" ? departmentBots[0]?.id : undefined} onClose={() => setNewText(null)} onSetUpYourself={(kind, botId) => { setNewText(null); setEditing({ kind, botId }); }} onOpenAutomation={(id) => { setNewText(null); setOpenId(id); }} />
       )}
-      {editing?.kind === "schedule" && (editRoutine || !editing.id) && <RoutineEditor routine={editRoutine} bots={schedulableBots(editorBots, team, editRoutine?.botId)} initialBotId={editing.botId} plain onClose={() => setEditing(null)} />}
+      {editing?.kind === "schedule" && !editRoutine?.readOnly && (editRoutine || !editing.id) && <RoutineEditor routine={editRoutine} bots={schedulableBots(editorBots, team, editRoutine?.botId)} initialBotId={editing.botId} plain onClose={() => setEditing(null)} />}
       {editing?.kind === "webhook" && (editWebhook || !editing.id) && (
         <WebhookEditor webhook={editWebhook} bots={editorBots} initialBotId={editing.botId} onClose={() => setEditing(null)} onCredential={async (credential, id) => { await saveWebhookCredential(webhookCredentialStore(), id, credential); setOpenId(id); }} />
       )}
@@ -265,26 +285,38 @@ export function TriggersPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
  * ones it turned off and that are still off. One the person switches by hand is theirs again. Shown for two or more
  * automations with a switch. */
 function usePauseAll(listed: readonly Automation[], everyAutomation: readonly Automation[], list: string, actions: AutomationActions) {
-  const [pausedByAll, remember] = usePausedByAll(list);
+  const [pausedByAll, remember, latestPaused, forget] = usePausedByAll(list);
   const [toast, showToast] = useUndoToast();
   const latest = useRef({ everyAutomation, actions });
   latest.current = { everyAutomation, actions };
-  const switchable = listed.filter((automation) => automationStatus(automation).state !== "done");
+  const switchable = listed.filter((automation) => !automation.readOnly && automationStatus(automation).state !== "done");
   const toResume = switchable.filter((automation) => !automation.enabled && pausedByAll.includes(automation.id));
   const toPause = switchable.filter((automation) => automation.enabled);
   const offer = switchable.length < 2 ? null : toResume.length ? "resume" : toPause.length ? "pause" : null;
 
-  /** Turns back on those of `ids` still off, and keeps in the list's set only the ones that could not be. Looks them up
-   * among all automations, so Undo still finds them after a search or filter change hid them from the list. */
+  const rememberPaused = (ids: readonly string[], previous: readonly string[]) => {
+    const held = latest.current.everyAutomation
+      .filter((automation) => !automation.enabled && previous.includes(automation.id) && automationStatus(automation).state !== "done")
+      .map((automation) => automation.id);
+    remember([...new Set([...held, ...ids])]);
+  };
+  /** Look across all automations so Undo still finds schedules hidden by a filter change. */
   const resume = async (ids: readonly string[]) => {
-    const off = latest.current.everyAutomation.filter((automation) => !automation.enabled && ids.includes(automation.id) && automationStatus(automation).state !== "done");
-    const resumed = await latest.current.actions.setAllEnabled(off, true);
-    remember(off.map((automation) => automation.id).filter((id) => !resumed.includes(id)));
+    const tracked = new Set(latestPaused().filter((id) => ids.includes(id)));
+    const off = latest.current.everyAutomation.filter((automation) => !automation.enabled && tracked.has(automation.id) && automationStatus(automation).state !== "done");
+    const writable = off.filter((automation) => !automation.readOnly);
+    const resumed = await latest.current.actions.setAllEnabled(writable, true);
+    rememberPaused([], latestPaused().filter((id) => !resumed.includes(id)));
+    if (resumed.length === writable.length && off.length > writable.length) {
+      const skipped = latest.current.everyAutomation.filter((automation) =>
+        !automation.enabled && off.some((item) => item.readOnly && item.id === automation.id));
+      if (skipped.length) latest.current.actions.setError([t("automations.status.paused"), ...skipped.map((item) => item.name)].join(" · "));
+    }
   };
   const pause = async () => {
     const paused = await actions.setAllEnabled(toPause, false);
     if (!paused.length) return;
-    remember(paused);
+    rememberPaused(paused, latestPaused());
     showToast({
       text: paused.length === 1 ? t("automations.pausedAll.one") : t("automations.pausedAll.other", { count: paused.length }),
       undo: () => void resume(paused),
@@ -293,13 +325,13 @@ function usePauseAll(listed: readonly Automation[], everyAutomation: readonly Au
   return {
     offer,
     run: () => offer === "resume" ? resume(toResume.map((automation) => automation.id)) : pause(),
-    forget: (id: string) => { if (pausedByAll.includes(id)) remember(pausedByAll.filter((kept) => kept !== id)); },
+    forget,
     toast,
     hideToast: () => showToast(null),
   };
 }
 
-/** While a Mac sleeps no schedule runs: the shell can hold it awake the hour before one is due, plugged in only. */
+/** Nothing runs while a computer sleeps: the shell can keep it awake while bots work, and plugged in the hour before a run is due. */
 function RoutineWakeBar({ cloudLine }: { cloudLine: ReactNode }) {
   const bridge = typeof window !== "undefined" ? window.ogb?.routines : undefined;
   const [state, setState] = useState<DesktopRoutineWake | null>(null);

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { SKILL_FILE_MAX_BYTES } from "../../shared/skill-md.ts";
+import type { SessionSlashCommand } from "../../shared/runtime-events.ts";
 import type { SkillsLibrarySkillUsageWire } from "../../shared/skill-usage.ts";
 import type { AppConfig } from "../config.ts";
 import { purgeImportedSkill, readImportedSkills, removeImportedSkillForBot, setImportedSkillEnabled } from "../imported-skills.ts";
@@ -8,6 +9,7 @@ import { setNativeSkillEnabled } from "../native-skill-choices.ts";
 import { botSkillTemplateSchema } from "../new-bot-defaults.ts";
 import { fetchSkillFromSource, skillImportToken } from "../skill-fetch.ts";
 import { readDepartmentSkills } from "../department-skills.ts";
+import { assignmentsChanged, endChiefOverrides } from "../library-chief-choices.ts";
 import { planSkillFolder, SKILL_FOLDER_LIMITS, skillImportSummary } from "../skill-folder.ts";
 import { skillBurgerEnabled, workflowSkillListings } from "../skill-burger/store.ts";
 import { installLibrarySkill, libraryGrantFor, listLibrarySkills, readLibrarySkillFile, readSkillLibraryIndex, setLibrarySkillDepartments, setLibrarySkillEveryBot, setLibrarySkillOptOut, setLibrarySkillReviewState, renameLibrarySkill, skillsLibraryEnabled, skillsLibraryRoot, unassignLibrarySkill } from "../skill-library.ts";
@@ -34,6 +36,11 @@ const localFolderUpload = z.strictObject({
   })).max(SKILL_FOLDER_LIMITS.files),
 });
 
+export interface BotSessionCommandsSnapshot {
+  instanceId: string;
+  commands: SessionSlashCommand[];
+}
+
 export interface BotSkillsRouteDeps {
   store: Store;
   cfg: AppConfig;
@@ -41,6 +48,7 @@ export interface BotSkillsRouteDeps {
   readBotSkillFile(bot: BotRecord, name: string): string | null;
   toggleWorkspaceSkill(bot: BotRecord, name: string, enabled: boolean): SkillListing | null;
   stagedSkillListing(staged: StagedSkillWrite): Omit<StagedSkillWrite, "files" | "baseSha256" | "baseAppliedStageId">;
+  sessionCommands?(botId: string, threadId: string, instanceId?: string): BotSessionCommandsSnapshot | null;
   team: boolean;
 }
 
@@ -74,9 +82,15 @@ export function createBotSkillsRoutes(deps: BotSkillsRouteDeps): RouteHandler {
       if (!bot) return json(res, 404, { error: "no such bot" });
       // The thread names a folder on disk: only one of this bot's own threads may pick it.
       const asked = url.searchParams.get("threadId");
+      const askedInstanceId = url.searchParams.get("instanceId") || undefined;
+      const ownsThread = Boolean(asked && (asked === bot.threadId || store.taskByThread(bot.id, asked)));
       const threadId = asked && store.taskByThread(bot.id, asked) ? asked : bot.threadId;
       const orphans: OrphanSkillSummary[] = listBotOrphanSkillDirs(bot.id)
         .map(({ name, hasSkillMd, fileCount, unsafe }) => ({ name, hasSkillMd, fileCount, unsafe }));
+      const sessionCommands = ownsThread && deps.sessionCommands ? deps.sessionCommands(bot.id, asked!, askedInstanceId) : null;
+      const sessionFields = sessionCommands
+        ? { sessionCommands: sessionCommands.commands, sessionCommandsInstanceId: sessionCommands.instanceId }
+        : {};
       if (skillsLibraryEnabled(cfg)) {
         const { skills, library } = listBotSkillsWithOrigin(bot, bot.assignedSkills);
         const names = new Set(skills.map((skill) => skill.name));
@@ -86,6 +100,7 @@ export function createBotSkillsRoutes(deps: BotSkillsRouteDeps): RouteHandler {
           assignedSkills: store.bot(m[1])!.assignedSkills,
           staged: listStagedSkillWrites(m[1]).map(stagedSkillListing),
           ...(orphans.length ? { orphans } : {}),
+          ...sessionFields,
         });
       }
       const skills = listBotSkills(bot, threadId);
@@ -95,6 +110,7 @@ export function createBotSkillsRoutes(deps: BotSkillsRouteDeps): RouteHandler {
         skills: [...withAllBotsOffer(bot, auth, skills), ...burgers],
         staged: listStagedSkillWrites(m[1]).map(stagedSkillListing),
         ...(orphans.length ? { orphans } : {}),
+        ...sessionFields,
       });
     }
     if (m && method === "POST") {
@@ -322,6 +338,9 @@ export function createBotSkillsRoutes(deps: BotSkillsRouteDeps): RouteHandler {
       const names = [...new Set(parsed.data.skills)];
       const unknown = names.filter((name) => !index[name]);
       if (unknown.length) return json(res, 422, { error: "not in the library: " + unknown.join(", ") });
+      // The settings send the whole list for one skill. The same list again is the person adding back a skill the Chief turned off.
+      const changed = assignmentsChanged(store.bot(m[1]!)!.assignedSkills, names);
+      endChiefOverrides(m[1]!, changed.length ? changed : names);
       for (const name of names) setLibrarySkillOptOut(m[1]!, name, false);
       store.patchBot(m[1]!, { assignedSkills: names });
       return json(res, 200, { assignedSkills: names });

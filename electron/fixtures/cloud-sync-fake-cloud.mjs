@@ -1,13 +1,16 @@
 // An in-memory My Cloud with createSyncClient's surface, for the Files engine and service tests.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { passStopper } from "../cloud-sync-engine.mjs";
+import { listHash } from "../cloud-sync-rules.mjs";
 
 export const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const GB = 1024 ** 3;
 
-export function fakeCloud({ freeBytes = 100 * GB } = {}) {
+export function fakeCloud({ freeBytes = 100 * GB, together = true, same = true } = {}) {
   const folders = new Map();
   const calls = [];
+  const listings = [];
   const missing = new Set();
   // Lent folders (server/lent-copies.ts): the last report, each copy's last pass in step, and bots' changes waiting.
   const lent = { reports: [], synced: new Map(), staged: [] };
@@ -29,9 +32,13 @@ export function fakeCloud({ freeBytes = 100 * GB } = {}) {
       return cloning ? { ...folder, cloning: true } : folder;
     },
     unregister: async (id, keep) => { calls.push(["unregister", id, keep]); folders.delete(id); },
-    files: async (id) => {
+    files: async (id, recorded = new Map()) => {
       if (missing.has(id)) throw Object.assign(new Error("missing"), { status: 410 });
-      return [...files(id)].map(([path, bytes]) => info(path, bytes));
+      const listed = [...files(id)].map(([path, bytes]) => info(path, bytes));
+      const mine = [...recorded].map(([path, { sha256 }]) => ({ path, sha256 }));
+      const asRecorded = same && mine.length > 0 && listHash(mine) === listHash(listed);
+      listings.push(asRecorded ? "same" : "full");
+      return asRecorded ? mine : listed;
     },
     upload: async ({ folderId, path, file, size, sha256, baseSha256 }) => {
       calls.push(["upload", path]);
@@ -43,6 +50,20 @@ export function fakeCloud({ freeBytes = 100 * GB } = {}) {
       files(folderId).set(path, bytes);
       state.freeBytes -= size;
       return { ok: true };
+    },
+    roomTogether: () => (together ? Math.max(0, state.freeBytes - GB) : 0),
+    uploadTogether: async (folderId, uploads) => {
+      const answers = [];
+      for (const upload of uploads) answers.push(await client.upload({ folderId, ...upload }).catch((error) => { if (passStopper(error)) throw error; return { error }; }));
+      return answers;
+    },
+    fetchesTogether: () => together,
+    async *downloadTogether(folderId, wanted) {
+      calls.push(["downloadTogether", wanted.length]);
+      for (const file of wanted) {
+        const content = files(folderId).get(file.path);
+        if (content && sha(content) === file.sha256) yield { file, content };
+      }
     },
     download: async (folderId, path, temporary) => {
       calls.push(["download", path]);
@@ -84,7 +105,7 @@ export function fakeCloud({ freeBytes = 100 * GB } = {}) {
     },
   };
   return {
-    client, folders, missing, calls, state,
+    client, folders, missing, calls, listings, state,
     addFolder(folder) { folders.set(folder.id, { folder, files: new Map() }); return folder; },
     put(folderId, path, text) { files(folderId).set(path, Buffer.from(text)); },
     get(folderId, path) { return files(folderId).get(path)?.toString(); },

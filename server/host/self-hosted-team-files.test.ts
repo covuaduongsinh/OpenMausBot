@@ -96,6 +96,7 @@ describe("Self-hosted team files route handling", () => {
       allowList: () => ({ admins: ["admin@dsc.edu.vn", "@dsc.edu.vn"], members: ["teacher@dsc.edu.vn"] }),
       sessions: {
         list: () => [{ id: "s-1", email: "teacher@dsc.edu.vn", scopes: ["client"] } as never],
+        revoke: () => false,
         onSessionIssued: (cb) => { issued.push(cb as never); return () => {}; },
       },
       store: () => ({ bots: [], bot: () => null, patchBot: () => null }),

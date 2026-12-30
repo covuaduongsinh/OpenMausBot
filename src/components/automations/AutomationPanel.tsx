@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Laptop, Pause, Pencil, Play, RotateCw, Trash2, X } from "lucide-react";
+import { Check, Copy, Laptop, Pause, Pencil, Play, RotateCw, Trash2, Workflow, X } from "lucide-react";
 
 import { automationStatus, automationSubtitle, capital, lastReceived, lastWhen, runLine, scriptRunText, scriptUsesText, statusWord, webhookCalls, type Automation } from "@/lib/automations";
 import { type WebhookCredential } from "@/lib/webhooks";
@@ -18,7 +18,7 @@ import { useMinuteTick } from "@/lib/minute-tick";
 const BUTTON = "flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[13px] font-medium disabled:opacity-50";
 
 /** One automation, simply: its sentence, its status, the last five runs plus any failure not yet seen, and what can be done to it. */
-export function AutomationPanel({ automation, sentence, pinnedRunId, onClose, onEdit, onDeleted, actions: listActions }: {
+export function AutomationPanel({ automation, sentence, pinnedRunId, onClose, onEdit, onDeleted, onCanvas, actions: listActions }: {
   automation: Automation;
   sentence: string;
   /** A run to show even when it is older than the recent ones, because it was picked from the run history. */
@@ -26,6 +26,8 @@ export function AutomationPanel({ automation, sentence, pinnedRunId, onClose, on
   onClose: () => void;
   onEdit: () => void;
   onDeleted: () => void;
+  /** Opens it as a canvas of steps; absent while the Automation canvas switch is off. */
+  onCanvas?: () => void;
   /** The Automations list's actions, so the list and this panel show one latest refusal between them. */
   actions?: AutomationActions;
 }) {
@@ -79,6 +81,7 @@ export function AutomationPanel({ automation, sentence, pinnedRunId, onClose, on
           <h2 className="text-[16px] font-semibold leading-snug text-ink">{name || sentence}</h2>
           {name && <p className="mt-0.5 text-[13px] text-ink-secondary">{automationSubtitle(automation, botName)}</p>}
         </div>
+        {onCanvas && <button type="button" onClick={onCanvas} data-automation-canvas-open="" className="rounded-full p-1.5 text-ink-secondary hover:bg-raised hover:text-ink" aria-label={t("automations.canvas.open")} title={t("automations.canvas.open")}><Workflow size={16} aria-hidden="true" /></button>}
         <button type="button" onClick={onClose} className="rounded-full p-1.5 text-ink-secondary hover:bg-raised hover:text-ink" aria-label={t("automations.panel.close")}><X size={16} /></button>
       </div>
 
@@ -182,12 +185,12 @@ export function AutomationPanel({ automation, sentence, pinnedRunId, onClose, on
         {actions.error && <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{actions.error}</p>}
       </div>
 
-      <div className="grid grid-cols-2 gap-2 border-t border-hairline/40 px-5 py-3.5">
+      {!automation.readOnly && <div className="grid grid-cols-2 gap-2 border-t border-hairline/40 px-5 py-3.5">
         <button type="button" disabled={Boolean(actions.busy)} title={actions.busy ? t("common.busy") : undefined} onClick={() => void actions.runNow(automation)} className={cn(BUTTON, "bg-accent text-accent-ink hover:brightness-110")}><Play size={14} />{actions.busy === `run:${automation.id}` ? t("automations.starting") : t("automations.runNow")}</button>
         {status.state !== "done" && <button type="button" disabled={Boolean(actions.busy)} title={actions.busy ? t("common.busy") : undefined} onClick={() => void actions.toggle(automation)} className={cn(BUTTON, "border border-hairline/50 bg-control text-ink hover:bg-raised-hover")}>{automation.enabled ? <Pause size={14} /> : <Play size={14} />}{automation.enabled ? t("automations.pause") : t("automations.resume")}</button>}
         <button type="button" onClick={onEdit} className={cn(BUTTON, "text-ink hover:bg-raised")}><Pencil size={14} />{t("automations.edit")}</button>
         <button type="button" disabled={Boolean(actions.busy)} title={actions.busy ? t("common.busy") : undefined} onClick={() => void actions.remove(automation, t("automations.deleteConfirm", { sentence })).then((gone) => { if (gone) onDeleted(); })} className={cn(BUTTON, "text-danger hover:bg-danger/10")}><Trash2 size={14} />{t("automations.delete")}</button>
-      </div>
+      </div>}
     </aside>
   );
 }

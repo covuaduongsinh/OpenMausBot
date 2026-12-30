@@ -17,7 +17,7 @@ export interface TeamOwnersDeps {
   team: CloudTeam | null;
   selfHosted?: boolean;
   dataDir: string;
-  sessions: Pick<SessionRegistry, "list" | "onSessionIssued">;
+  sessions: Pick<SessionRegistry, "list" | "revoke" | "prepareTeamPairing" | "onSessionIssued">;
   allowList?: () => { admins: readonly string[]; members: readonly string[] };
   store(): Pick<Store, "bots" | "bot" | "patchBot">;
   audienceOf(threadId: string): Audience;
@@ -58,8 +58,11 @@ export function createTeamOwners(deps: TeamOwnersDeps) {
     if (selfHosted && deps.allowList) syncAllowList(deps.allowList());
     for (const session of deps.sessions.list()) {
       const role = session.email ? roleOfSession(session) : null;
-      if (session.email && role) people.seen(session.email, role);
+      if (!session.email || !role) continue;
+      if (people.gone(session.email)) deps.sessions.revoke(session.id, "team_left");
+      else people.seen(session.email, role);
     }
+    deps.sessions.prepareTeamPairing = member => people.seen(member.email, member.role);
     deps.sessions.onSessionIssued((session) => {
       const role = session.email && (session.membershipAuthority === "team" || selfHosted) ? roleOfSession(session) : null;
       if (session.email && role) people.seen(session.email, role);
@@ -77,6 +80,8 @@ export function createTeamOwners(deps: TeamOwnersDeps) {
     people,
     routing,
     viewer,
+    /** The person a session is, on a team. */
+    personOf: (auth: RequestAuth): string | undefined => (team && auth.kind === "session" ? personKey(auth.session) : undefined),
     /** Whether a stream frame reaches this person: a notification of an ask only the person it is for. */
     reaches: (ask: AskViewer, payload: Record<string, unknown>): boolean =>
       payload.kind !== "notify" || routing.notificationReaches(ask, (payload.notification ?? {}) as Record<string, unknown>),

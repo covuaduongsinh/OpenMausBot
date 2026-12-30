@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from "node:fs";
 import { join } from "node:path";
 
+import { fileIdentity } from "../../file-identity.ts";
 import { redactSecretsInText } from "../../redact.ts";
 // The usage-limit wait (OMB_ACP_LIMIT_QUIET_MS) lives with the failure words, so reading a failure loads no ACP driver.
 import { limitQuietMs, usageLimitWait } from "../engine-errors.ts";
@@ -121,9 +122,9 @@ export class LogTail {
       return [];
     }
     try {
-      const stat = fstatSync(fd);
-      const size = stat.size;
-      const identity = `${stat.dev}:${stat.ino}`;
+      const stat = fstatSync(fd, { bigint: true });
+      const size = Number(stat.size);
+      const identity = fileIdentity(stat);
       if (this.identity !== null && this.identity !== identity) { this.offset = 0; this.partial = ""; }
       this.identity = identity;
       if (this.offset === null) {
@@ -325,7 +326,7 @@ export function sampleProcessTree(pid: number, since?: number): Promise<ProcessS
 
 /** A model request that failed on a usage or rate limit: an engine that then goes quiet is waiting that limit out
  * (OpenCode 1.18 sleeps for the provider's whole retry-after, uncapped, five times over). */
-export const LIMIT_WORDS = /\b429\b|rate.?limit|too many requests|usage limit|quota|GoUsageLimitError|FreeUsageLimitError|insufficient_quota|credits? (?:exhausted|used up)|out of credits/i;
+export const LIMIT_WORDS = /\b429\b|rate.?limit|too many requests|usage limit|\bweekly\/monthly limit exhausted\b|quota|GoUsageLimitError|FreeUsageLimitError|insufficient_quota|credits? (?:exhausted|used up)|out of credits/i;
 
 /** No open request, no CPU and nothing logged, this long: the engine is stuck, and the turn is stopped
  * (OMB_ACP_NO_SIGNS_STOP_MS overrides). */

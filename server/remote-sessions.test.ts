@@ -16,7 +16,7 @@ import { workerPort } from "./testing/worker-port.ts";
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
 const PORT = workerPort(18800, 10_000);
-const WEBHOOK_PORT = workerPort(39000, 10_000);
+const WEBHOOK_PORT = workerPort(28800, 3_900);
 const BASE = `http://127.0.0.1:${PORT}`;
 const REMOTE_HOST = "mini.tail1234.ts.net:8799";
 const PUBLIC_URL = "https://mini.tail1234.ts.net";
@@ -235,6 +235,8 @@ describe("before pairing", () => {
       move: 1,
       // And it holds and takes one bot moving between that owner's places.
       botMove: 1,
+      // With the code it works on.
+      botCode: 1,
       // The same server takes the link its owner's other places make to it, several at once.
       botLink: 3,
       // Its owner's app can have it link My Cloud itself.

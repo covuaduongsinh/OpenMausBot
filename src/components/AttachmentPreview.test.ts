@@ -51,6 +51,10 @@ describe("attachment image navigation", () => {
     expect(previewKeyAction("ArrowRight", 3)).toBe("next");
     expect(previewKeyAction("ArrowRight", 1)).toBeNull();
     expect(previewKeyAction("Enter", 3)).toBeNull();
+    expect(previewKeyAction("+", 1)).toBe("zoom-in");
+    expect(previewKeyAction("=", 1)).toBe("zoom-in");
+    expect(previewKeyAction("-", 1)).toBe("zoom-out");
+    expect(previewKeyAction("0", 1)).toBe("zoom-reset");
   });
 });
 
@@ -93,6 +97,14 @@ describe("attachment download filenames", () => {
     )).toBe("résumé _final_.md");
     expect(safeDownloadFilename("../../AUX.txt")).toBe("_AUX.txt");
     expect(safeDownloadFilename(`bad\u202ename\ud800.txt`)).toBe("badname.txt");
+  });
+
+  it("protects Windows device names with superscript digits without changing ordinary digits in names", () => {
+    expect(safeDownloadFilename("com¹.pdf")).toBe("_com¹.pdf");
+    expect(safeDownloadFilename("LPT²")).toBe("_LPT²");
+    expect(canonicalDownloadFilename({ contentDisposition: "attachment; filename*=UTF-8''Com%C2%B3.tar.gz" })).toBe("_Com³.tar.gz");
+    expect(safeDownloadFilename("COM⁴.txt")).toBe("COM⁴.txt");
+    expect(safeDownloadFilename("area².pdf")).toBe("area².pdf");
   });
 
   it("uses a safe fallback when the response has no filename", () => {
@@ -462,6 +474,13 @@ describe("image preview wheel", () => {
       return { x, y, scale };
     };
     try {
+      await wheel(-200);
+      const fit = document.querySelectorAll<HTMLButtonElement>("[role=dialog] header button")[1]!;
+      fit.focus();
+      await act(async () => { fit.click(); });
+      expect(fit.getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(fit);
+      expect(picture().style.transform).toBe("");
       const zoomIn = await wheel(-200);
       expect(zoomIn.defaultPrevented).toBe(true);
       const { x, y, scale } = zoom();
